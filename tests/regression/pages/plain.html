@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Synthetic top-level target</title>
+<style>
+  html, body { margin: 0; background: white; }
+  button { position: absolute; width: 144px; height: 56px; top: 180px; }
+  #target { left: 150px; background: rgb(230, 0, 190); border: 0; color: black; }
+  #other-target { left: 440px; }
+  output { position: absolute; left: 150px; top: 260px; }
+</style>
+<button type="button" id="target">Fixture target</button>
+<button type="button" id="other-target">Second fixture target</button>
+<output id="selection-status">Nothing selected</output>
+<script>
+  const status = document.querySelector('#selection-status');
+  for (const button of document.querySelectorAll('button')) {
+    button.addEventListener('click', () => { status.textContent = button.textContent; });
+  }
+</script>
