@@ -709,45 +709,61 @@ async function handleNavigateCommand(message) {
 }
 
 /**
- * Handle screenshot command - captures a tab as PNG.
- * Respects tab_id routing and claim semantics.
- * Note: captureVisibleTab captures the currently active/visible tab in a window.
- * For background tabs, we activate them briefly to capture.
+ * Capture the visible tab in the requested window as a scaled JPEG.
  */
 async function handleScreenshotCommand(message) {
   console.log('[Co-Browser] Taking screenshot');
 
   try {
     const { tabId, error: tabError } = await resolveCommandTab(message);
+    if (tabError) throw new Error(tabError);
 
-    let dataUrl;
-    if (tabId) {
-      // If a specific tab is requested, get its window ID and capture from there
-      const tab = await browser.tabs.get(tabId);
-      dataUrl = await browser.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
-    } else {
-      // Fall back to active window (backward compat) or report tab error
-      if (tabError) {
-        wsManager.send({
-          type: 'command.screenshot.result',
-          session_id: currentSessionId,
-          correlation_id: message.id,
-          payload: { success: false, error: tabError }
-        });
-        return { success: false, error: tabError };
-      }
-      dataUrl = await browser.tabs.captureVisibleTab(null, { format: 'png' });
+    const { windowId } = await browser.tabs.get(tabId);
+    const [visibleTab] = await browser.tabs.query({ windowId, active: true });
+    if (!visibleTab) throw new Error('No active tab');
+
+    const getViewport = async () => {
+      const [viewport] = await browser.tabs.executeScript(visibleTab.id, {
+        frameId: 0,
+        code: '({ width: window.innerWidth, height: window.innerHeight })'
+      });
+      return viewport;
+    };
+    const viewport = await getViewport();
+    if (!viewport || viewport.width <= 0 || viewport.height <= 0) {
+      throw new Error('Could not measure the visible tab viewport');
     }
 
-    // Send success response with screenshot data
+    const capture = async (scale) => {
+      const url = await browser.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 60, scale });
+      const prefix = 'data:image/jpeg;base64,';
+      if (!url.startsWith(prefix)) throw new Error('Firefox did not return a JPEG screenshot');
+      return url.slice(prefix.length);
+    };
+    const maxBase64Length = 350_000;
+    let scale = Math.min(1, 1568 / Math.max(viewport.width, viewport.height));
+    let data = await capture(scale);
+    if (data.length > maxBase64Length) {
+      scale /= 2;
+      data = await capture(scale);
+    }
+
+    const finalViewport = await getViewport();
+    const tab = await browser.tabs.get(visibleTab.id);
+    if (!tab.active || finalViewport?.width !== viewport.width || finalViewport?.height !== viewport.height) {
+      throw new Error('The visible tab or its viewport changed during screenshot capture');
+    }
+
     wsManager.send({
       type: 'command.screenshot.result',
       session_id: currentSessionId,
       correlation_id: message.id,
       payload: {
         success: true,
-        dataUrl: dataUrl,
-        format: 'png'
+        data,
+        scale,
+        viewport,
+        over_base64_limit: data.length > maxBase64Length
       }
     });
 

@@ -343,7 +343,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_screenshot",
-        "description": "Take a screenshot of the current visible browser tab.",
+        "description": "Take a screenshot of the current visible browser tab. The image may be scaled, so divide image coordinates by the returned scale to get click coordinates.",
         "inputSchema": {
             "type": "object",
             "properties": {}

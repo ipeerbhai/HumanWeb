@@ -34,6 +34,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
+from .cobrowser_screenshot import screenshot_result
+
 # Native mouse/keyboard automation
 try:
     import pyautogui
@@ -1381,6 +1383,8 @@ async def handle_mcp_tools_call(
             }
 
         inner = result.get("result")
+        if name == "cobrowser_screenshot" and result.get("success") and isinstance(inner, dict) and inner.get("success"):
+            return dict(screenshot_result(inner))
         return {
             "content": [{
                 "type": "text",

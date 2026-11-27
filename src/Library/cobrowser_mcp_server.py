@@ -24,6 +24,8 @@ from mcp.types import (
     TextContent,
 )
 
+from .cobrowser_screenshot import screenshot_result
+
 # Configuration
 COBROWSER_SERVICE_URL = "http://localhost:8677"
 
@@ -577,6 +579,9 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
 
     elif name == "cobrowser_screenshot":
         result = await send_command("command.screenshot", {}, tab_id=_tab_id, agent_id=_agent_id)
+        data = result.get("result", {})
+        if result.get("success") and isinstance(data, dict) and data.get("success"):
+            return CallToolResult.model_validate(screenshot_result(data))
         return format_result(result, "Took screenshot")
 
     elif name == "cobrowser_request_human":
