@@ -722,15 +722,19 @@ async function handleScreenshotCommand(message) {
     const [visibleTab] = await browser.tabs.query({ windowId, active: true });
     if (!visibleTab) throw new Error('No active tab');
 
-    const getViewport = async () => {
-      const [viewport] = await browser.tabs.executeScript(visibleTab.id, {
+    const zoom = await browser.tabs.getZoom(visibleTab.id);
+    let viewport;
+    try {
+      [viewport] = await browser.tabs.executeScript(visibleTab.id, {
         frameId: 0,
         code: '({ width: window.innerWidth, height: window.innerHeight })'
       });
-      return viewport;
-    };
-    const viewport = await getViewport();
-    if (!viewport || viewport.width <= 0 || viewport.height <= 0) {
+    } catch (error) {
+      console.debug('[Co-Browser] Using tab dimensions for screenshot:', error.message);
+    }
+    // Tab dimensions are in unzoomed CSS pixels, including on pages that refuse script injection.
+    viewport ??= { width: Math.round(visibleTab.width / zoom), height: Math.round(visibleTab.height / zoom) };
+    if (!(viewport.width > 0 && viewport.height > 0)) {
       throw new Error('Could not measure the visible tab viewport');
     }
 
@@ -738,32 +742,31 @@ async function handleScreenshotCommand(message) {
       const url = await browser.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 60, scale });
       const prefix = 'data:image/jpeg;base64,';
       if (!url.startsWith(prefix)) throw new Error('Firefox did not return a JPEG screenshot');
-      return url.slice(prefix.length);
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      return { data: url.slice(prefix.length), width: image.naturalWidth };
     };
+
     const maxBase64Length = 350_000;
-    let scale = Math.min(1, 1568 / Math.max(viewport.width, viewport.height));
-    let data = await capture(scale);
-    if (data.length > maxBase64Length) {
-      scale /= 2;
-      data = await capture(scale);
+    const cssSide = Math.max(viewport.width, viewport.height);
+    // Firefox draws at the requested scale times full page zoom. Tab dimensions also cover viewport rounding.
+    const captureSide = Math.max(cssSide * zoom, visibleTab.width, visibleTab.height);
+    const requestedScale = Math.min(1568, cssSide) / captureSide;
+    let screenshot = await capture(requestedScale);
+    if (screenshot.data.length > maxBase64Length) {
+      screenshot = await capture(requestedScale / 2);
     }
-
-    const finalViewport = await getViewport();
-    const tab = await browser.tabs.get(visibleTab.id);
-    if (!tab.active || finalViewport?.width !== viewport.width || finalViewport?.height !== viewport.height) {
-      throw new Error('The visible tab or its viewport changed during screenshot capture');
-    }
-
     wsManager.send({
       type: 'command.screenshot.result',
       session_id: currentSessionId,
       correlation_id: message.id,
       payload: {
         success: true,
-        data,
-        scale,
+        data: screenshot.data,
+        scale: screenshot.width / viewport.width,
         viewport,
-        over_base64_limit: data.length > maxBase64Length
+        over_base64_limit: screenshot.data.length > maxBase64Length
       }
     });
 

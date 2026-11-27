@@ -217,7 +217,7 @@ Health check for the session.
 |------|-------------|
 | `cobrowser_navigate` | Navigate to a URL |
 | `cobrowser_get_page_info` | Get current page URL and title |
-| `cobrowser_screenshot` | Capture visible tab as PNG |
+| `cobrowser_screenshot` | Capture the visible tab as a scaled JPEG image with CSS viewport metadata |
 
 ### Element Interaction
 
