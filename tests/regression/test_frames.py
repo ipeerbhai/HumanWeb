@@ -11,6 +11,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 ENTRIES = ("Fixture entry Alpha", "Fixture entry Beta", "Fixture entry Gamma")
 TARGET_SELECTOR = "#inner-target"
 TARGET_POINT = {"x": 120, "y": 96}
+FRAME_TOP = 80
 
 
 @pytest.fixture(params=[True, False], ids=["cross-origin", "top-level"])
@@ -69,11 +70,18 @@ def test_read_finds_inner_selector(call_tool: CallTool) -> None:
 def test_coordinate_click_selects_entry(
     call_tool: CallTool, browser_session: BrowserSession, framed: bool,
 ) -> None:
-    reply = call_tool("cobrowser_click", TARGET_POINT)
+    point = {**TARGET_POINT, "y": TARGET_POINT["y"] + (FRAME_TOP if framed else 0)}
+    if framed:
+        frame = browser_session.driver.find_element(By.ID, "content-frame")
+        assert frame.rect["y"] == FRAME_TOP
+        assert frame.get_dom_attribute("src") is None
+    reply = call_tool("cobrowser_click", point)
     with content_document(browser_session, framed):
-        selected = browser_session.driver.find_element(By.ID, "selection-status").text
-    assert not reply.isError and selected == ENTRIES[1], (
-        f"Inner selection is {selected!r}. Reply: {text_content(reply)[:600]}"
+        status = browser_session.driver.find_element(By.ID, "selection-status")
+        selected = status.text
+        click_count = status.get_dom_attribute("data-click-count")
+    assert not reply.isError and selected == ENTRIES[1] and click_count == "1", (
+        f"Inner selection is {selected!r} after {click_count} clicks. Reply: {text_content(reply)[:600]}"
     )
 
 

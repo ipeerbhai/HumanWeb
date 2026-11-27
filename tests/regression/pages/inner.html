@@ -14,7 +14,7 @@
   <button type="button" id="inner-target">Fixture entry Beta</button>
   <button type="button">Fixture entry Gamma</button>
 </nav>
-<output id="selection-status">Nothing selected</output>
+<output id="selection-status" data-click-count="0">Nothing selected</output>
 <main aria-label="Fixture content">
   <div class="spacer">Content start</div>
   <p id="end-marker">End of scroll content</p>
@@ -22,6 +22,9 @@
 <script>
   const status = document.querySelector('#selection-status');
   for (const button of document.querySelectorAll('nav button')) {
-    button.addEventListener('click', () => { status.textContent = button.textContent; });
+    button.addEventListener('click', () => {
+      status.textContent = button.textContent;
+      status.dataset.clickCount = Number(status.dataset.clickCount) + 1;
+    });
   }
 </script>
