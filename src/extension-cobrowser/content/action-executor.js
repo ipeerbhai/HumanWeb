@@ -270,6 +270,10 @@ class ActionExecutor {
   findElement(options) {
     const index = options.index || 0;
 
+    if (options.frameLocal && (options.selector || options.xpath)) {
+      return this.findAllElements({ ...options, limit: index + 1 })[index] || null;
+    }
+
     if (options.selector) {
       // 1. Try main document light DOM first
       const elements = document.querySelectorAll(options.selector);
@@ -340,10 +344,21 @@ class ActionExecutor {
     }
 
     if (options.x !== undefined && options.y !== undefined) {
-      return document.elementFromPoint(options.x, options.y);
+      const element = this.elementAtPoint(options.x, options.y);
+      return options.frameLocal && element?.matches('iframe, frame') ? null : element;
     }
 
     return null;
+  }
+
+  elementAtPoint(x, y) {
+    let element = document.elementFromPoint(x, y);
+    while (element?.shadowRoot?.elementFromPoint) {
+      const inside = element.shadowRoot.elementFromPoint(x, y);
+      if (!inside || inside === element) break;
+      element = inside;
+    }
+    return element;
   }
 
   /**
@@ -354,6 +369,7 @@ class ActionExecutor {
    * @returns {Promise<Element|null>}
    */
   async findElementWithRetry(options, maxWait = 3000, interval = 100) {
+    if (options.frameLocal) return this.findElement(options);
     const start = Date.now();
 
     while (Date.now() - start < maxWait) {
@@ -408,6 +424,7 @@ class ActionExecutor {
       }
 
       for (const el of matches) {
+        if (el.nodeType !== Node.ELEMENT_NODE) continue;
         if (iframe) el._cobrowserIframe = iframe;
         results.push(el);
         if (results.length >= limit) return;
@@ -437,7 +454,7 @@ class ActionExecutor {
       if (results.length >= limit) return;
       collect(root, iframe);
       descendShadow(root, iframe, 0);
-      if (results.length >= limit || depth >= 5) return;
+      if (options.frameLocal || results.length >= limit || depth >= 5) return;
 
       let nestedIframes;
       try {
@@ -579,7 +596,7 @@ class ActionExecutor {
       }
 
       // Scroll into view including parent overflow containers (skip for coordinate-based clicks on canvas)
-      if (!options.x && !options.y) {
+      if (!isCoordinateClick) {
         this.scrollIntoViewRecursive(element, 'smooth');
       }
 
@@ -693,7 +710,7 @@ class ActionExecutor {
       }
 
       // Scroll into view including parent overflow containers (skip for coordinate-based clicks on canvas)
-      if (!options.x && !options.y) {
+      if (!isCoordinateClick) {
         this.scrollIntoViewRecursive(element, 'smooth');
       }
 
@@ -814,7 +831,7 @@ class ActionExecutor {
       }
 
       // Scroll into view including parent overflow containers (skip for coordinate-based clicks on canvas)
-      if (!options.x && !options.y) {
+      if (!isCoordinateClick) {
         this.scrollIntoViewRecursive(element, 'smooth');
       }
 
@@ -909,7 +926,8 @@ class ActionExecutor {
       // Determine target position
       let endX, endY, targetElement;
       if (options.targetSelector) {
-        targetElement = document.querySelector(options.targetSelector);
+        targetElement = options.dragTarget ? this.findElement(options.dragTarget) :
+          document.querySelector(options.targetSelector);
         if (!targetElement) {
           return {
             success: false,
@@ -1117,12 +1135,24 @@ class ActionExecutor {
         return { success: true };
       }
 
-      // Scroll by amount
       if (options.direction) {
-        const amount = options.amount || 300;
-        const y = options.direction === 'up' ? -amount : amount;
-        window.scrollBy(0, y);
-        return { success: true };
+        const { x, y } = options.framePoint || { x: innerWidth / 2, y: innerHeight / 2 };
+        const delta = (options.direction === 'up' ? -1 : 1) * (options.amount ?? 300);
+        const page = document.scrollingElement;
+        let target = this.elementAtPoint(x, y);
+        while (target && target !== page) {
+          const overflow = getComputedStyle(target).overflowY;
+          const canMove = delta < 0 ? target.scrollTop > 0 :
+            target.scrollTop < target.scrollHeight - target.clientHeight;
+          if (canMove && ['auto', 'scroll', 'overlay'].includes(overflow)) break;
+          target = target.parentElement || target.getRootNode().host;
+        }
+        target = target || page;
+        const before = target.scrollTop;
+        target.scrollBy({ top: delta, behavior: 'instant' });
+        const deltaY = target.scrollTop - before;
+        return deltaY ? { success: true, deltaY } :
+          { success: false, error: 'No content moved at the viewport point', deltaY };
       }
 
       return {
@@ -1207,7 +1237,8 @@ class ActionExecutor {
    */
   async queryAll(options) {
     try {
-      const elements = this.findAllElements(options);
+      const matches = this.findAllElements(options.frameLocal ? { ...options, limit: Infinity } : options);
+      const elements = options.frameLocal ? matches.slice(0, options.limit || 50) : matches;
       const attributes = options.attributes || ['id', 'class', 'name', 'type', 'href', 'value'];
 
       let iframeScopedCount = 0;
@@ -1232,7 +1263,12 @@ class ActionExecutor {
 
         // Generate a unique selector for this element
         info.selector = this.generateSelector(el);
-        info.xpath = this.getSmartXPath(el);
+        const xpath = this.getSmartXPath(el);
+        if (!options.frameLocal || this.verifyXPath(xpath, el)) info.xpath = xpath;
+        if (options.frameLocal) {
+          const hits = this.findAllElements({ frameLocal: true, selector: info.selector, limit: 2 });
+          if (hits.length !== 1 || hits[0] !== el) delete info.selector;
+        }
 
         if (el._cobrowserIframe) {
           info.iframe = true;
@@ -1245,7 +1281,8 @@ class ActionExecutor {
       return {
         success: true,
         count: elements.length,
-        total: options.selector ? document.querySelectorAll(options.selector).length : elements.length,
+        total: options.frameLocal ? matches.length :
+          (options.selector ? document.querySelectorAll(options.selector).length : elements.length),
         elements: elementInfos,
         iframe_scoped: iframeScopedCount
       };

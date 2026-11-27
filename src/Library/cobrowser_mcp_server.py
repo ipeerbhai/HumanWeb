@@ -112,6 +112,11 @@ async def list_tools() -> list[Tool]:
     ]
 
 
+def _skipped_frames_note(data: dict) -> str:
+    count = data.get("skipped_frames", 0)
+    return f"\n\nFrames skipped: {count}" if count else ""
+
+
 def _format_action_error(data: dict) -> str:
     """Format a structured action error (from the browser extension) as readable text.
 
@@ -139,7 +144,7 @@ def _format_action_error(data: dict) -> str:
         lines.append("")
         lines.append(hint)
 
-    return "\n".join(lines)
+    return "\n".join(lines) + _skipped_frames_note(data)
 
 
 def format_result(result: dict, success_msg: str) -> list[TextContent] | CallToolResult:
@@ -324,8 +329,9 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         if index is not None:
             target += f"[{index}]"
         if result.get("success") and result.get("result", {}).get("text"):
-            text = result["result"]["text"]
-            return [TextContent(type="text", text=f"Text content from {target}:\n\n{text}")]
+            data = result["result"]
+            text = f"Text content from {target}:\n\n{data['text']}" + _skipped_frames_note(data)
+            return [TextContent(type="text", text=text)]
         return format_result(result, f"Read from {target}")
 
     elif name == "cobrowser_query_all":
@@ -344,8 +350,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
 
         result = await send_command("command.queryAll", payload, tab_id=_tab_id, agent_id=_agent_id)
 
-        if result.get("success"):
-            data = result.get("result", result)  # Result may be nested under "result"
+        data = result.get("result", result)
+        if result.get("success") and data.get("success", True):
             count = data.get("count", 0)
             total = data.get("total", count)
             elements = data.get("elements", [])
@@ -382,7 +388,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
 
                 lines.append(el_info)
 
-            return [TextContent(type="text", text="\n".join(lines))]
+            return [TextContent(type="text", text="\n".join(lines) + _skipped_frames_note(data))]
 
         return format_result(result, f"Query all: {selector}")
 
@@ -394,7 +400,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
             "direction": direction,
             "amount": amount
         }, tab_id=_tab_id, agent_id=_agent_id)
-        return format_result(result, f"Scrolled {direction} by {amount}px")
+        delta = result.get("result", {}).get("deltaY", 0)
+        return format_result(result, f"Scrolled {direction} by {abs(delta)}px")
 
     elif name == "cobrowser_page_identity":
         result = await send_command("command.getIdentity", {})
@@ -427,8 +434,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
 
     elif name == "cobrowser_page_structure":
         result = await send_command("command.getStructure", {})
-        if result.get("success") and result.get("result"):
-            info = result["result"]
+        info = result.get("result", {})
+        if result.get("success") and info and info.get("success", True):
             lines = []
 
             # Landmarks
@@ -475,7 +482,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
                     lines.append(f"  {r.get('count', '?')}x {r.get('item_selector', r.get('selector', '?'))} — \"{r.get('sample_text', '')}\"")
                     lines.append(f"    selector: {r.get('selector', '?')}")
 
-            return [TextContent(type="text", text="\n".join(lines))]
+            return [TextContent(type="text", text="\n".join(lines) + _skipped_frames_note(info))]
         return format_result(result, "Got page structure")
 
     elif name == "cobrowser_page_section":
@@ -497,13 +504,9 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
             payload["limit"] = arguments["limit"]
 
         result = await send_command("command.getSection", payload)
-        if result.get("success") and result.get("result"):
-            info = result["result"]
-
-            if not info.get("success", True):
-                return [TextContent(type="text", text=f"Error: {info.get('error', 'Unknown error')}")]
-
-            lines = [f"Section: {selector} ({info.get('tag', '?')}, {info.get('chars', 0):,} chars)"]
+        info = result.get("result", {})
+        if result.get("success") and info and info.get("success", True):
+            lines = [f"Section: {selector or xpath} ({info.get('tag', '?')}, {info.get('chars', 0):,} chars)"]
 
             # Declarative extraction mode
             if "items" in info:
@@ -511,7 +514,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
                 for i, item in enumerate(info["items"]):
                     parts = [f"{k}: {v}" for k, v in item.items() if v is not None]
                     lines.append(f"  [{i}] {' | '.join(parts)}")
-                return [TextContent(type="text", text="\n".join(lines))]
+                return [TextContent(type="text", text="\n".join(lines) + _skipped_frames_note(info))]
 
             # Standard section mode
             if info.get("text"):
@@ -542,7 +545,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
                     ref = lnk.get('xpath') or lnk.get('selector', '?')
                     lines.append(f"  \"{lnk.get('text', '')}\" → {ref}")
 
-            return [TextContent(type="text", text="\n".join(lines))]
+            return [TextContent(type="text", text="\n".join(lines) + _skipped_frames_note(info))]
         return format_result(result, f"Got section: {selector}")
 
     elif name == "cobrowser_page_html":
@@ -551,23 +554,14 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
             return [TextContent(type="text", text="Error: selector is required")]
 
         max_chars = arguments.get("max_chars", 5000)
-        result = await send_command("command.getSection", {"selector": selector, "maxChars": max_chars})
-        if result.get("success") and result.get("result"):
-            info = result["result"]
-            if not info.get("success", True):
-                return [TextContent(type="text", text=f"Error: {info.get('error', 'Unknown error')}")]
-            # For HTML mode, re-fetch using getState with a targeted approach
-            # Since we don't have a dedicated HTML extraction command yet,
-            # use the cleaned DOM approach scoped to the selector
-        # Fall back to reading via the section's text for now
-        # TODO: Add a dedicated command.getHTML that returns outerHTML
         result = await send_command("command.read", {"selector": selector, "property": "html"})
-        if result.get("success") and result.get("result"):
-            data = result["result"]
+        data = result.get("result", {})
+        if result.get("success") and data and data.get("success", True):
             html = data.get("value", "")
             if len(html) > max_chars:
                 html = html[:max_chars] + "\n<!-- truncated -->"
-            return [TextContent(type="text", text=f"HTML for {selector}:\n\n{html}")]
+            text = f"HTML for {selector}:\n\n{html}" + _skipped_frames_note(data)
+            return [TextContent(type="text", text=text)]
         return format_result(result, f"Got HTML: {selector}")
 
     elif name == "cobrowser_get_page_info":

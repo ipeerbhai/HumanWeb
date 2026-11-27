@@ -44,6 +44,9 @@ def _with_tab_targeting(schema: dict) -> dict:
 # Core tool definitions (without tab_id/agent_id)
 # ============================================
 
+
+_FRAME_LOCATOR_DESCRIPTION = " Locators returned for elements inside frames carry a frame prefix and should be passed back unchanged."
+
 _BASE_TOOLS: List[Dict[str, Any]] = [
     {
         "name": "cobrowser_navigate",
@@ -65,7 +68,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_click",
-        "description": "Click an element on the page using a CSS selector, XPath, or coordinates.",
+        "description": "Click an element on the page using a CSS selector, XPath, or coordinates." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -95,7 +98,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_doubleclick",
-        "description": "Double-click an element on the page. Use for opening dialogs, search boxes in canvas UIs like ComfyUI. For canvas elements, use x,y coordinates.",
+        "description": "Double-click an element on the page. Use for opening dialogs, search boxes in canvas UIs like ComfyUI. For canvas elements, use x,y coordinates." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -121,7 +124,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_rightclick",
-        "description": "Right-click an element to open a context menu. For canvas elements, use x,y coordinates.",
+        "description": "Right-click an element to open a context menu. For canvas elements, use x,y coordinates." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -147,7 +150,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_drag",
-        "description": "Drag an element from one location to another. Use for connecting nodes in canvas UIs, moving elements, or drag-and-drop operations.",
+        "description": "Drag an element from one location to another. Use for connecting nodes in canvas UIs, moving elements, or drag-and-drop operations." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -173,7 +176,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_type",
-        "description": "Type text into an input field. Cannot type into password fields for security.",
+        "description": "Type text into an input field. Cannot type into password fields for security." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -203,7 +206,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_read",
-        "description": "Read text content from an element on the page.",
+        "description": "Read text content from an element on the page." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -225,7 +228,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_query_all",
-        "description": "Query all elements matching a selector or XPath. Returns count and info about each element including attributes, classes, and text. Useful for finding form fields, list items, or understanding page structure.",
+        "description": "Query all elements matching a selector or XPath. Returns count and info about each element including attributes, classes, and text. Useful for finding form fields, list items, or understanding page structure." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -275,7 +278,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_page_structure",
-        "description": "Get page structure overview: headings, landmarks (nav/main/aside/header/footer with sizes), buttons, links, forms, inputs, actionable elements, repeated content patterns (cards/rows/list items), scroll depth. Returns compact overview with CSS selectors for each element. Use after navigation to understand page layout and find what to interact with. Returns 200-800 tokens.",
+        "description": "Get page structure overview: headings, landmarks (nav/main/aside/header/footer with sizes), buttons, links, forms, inputs, actionable elements, repeated content patterns (cards/rows/list items), scroll depth. Returns compact overview with CSS selectors for each element. Use after navigation to understand page layout and find what to interact with. Returns 200-800 tokens." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {}
@@ -283,7 +286,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_page_section",
-        "description": "Read a specific section of a webpage by CSS selector or XPath. Returns scoped text content, interactive elements (buttons, inputs, forms), and links within that region. Optionally extract structured data from repeating child elements using a declarative field map (e.g. {\"title\": \"h3\", \"url\": \"a@href\", \"price\": \".cost\"}). Use after cobrowser_page_structure to zoom into a region of interest.",
+        "description": "Read a specific section of a webpage by CSS selector or XPath. Returns scoped text content, interactive elements (buttons, inputs, forms), and links within that region. Optionally extract structured data from repeating child elements using a declarative field map (e.g. {\"title\": \"h3\", \"url\": \"a@href\", \"price\": \".cost\"}). Use after cobrowser_page_structure to zoom into a region of interest." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -313,7 +316,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_page_html",
-        "description": "Get raw HTML of a page section by CSS selector. Last resort — prefer cobrowser_page_section for structured content. Use only when you need exact markup (e.g. to understand a custom widget or complex layout).",
+        "description": "Get raw HTML of a page section by CSS selector. Last resort — prefer cobrowser_page_section for structured content. Use only when you need exact markup (e.g. to understand a custom widget or complex layout)." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {

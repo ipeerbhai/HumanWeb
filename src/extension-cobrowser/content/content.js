@@ -12,6 +12,7 @@ let actionExecutor = null;
 let stateCapturer = null;
 let overlay = null;
 let isInitialized = false;
+const isTopDocument = window === window.top;
 
 /**
  * Initialize content script
@@ -21,23 +22,13 @@ function initialize() {
 
   console.log('[Co-Browser Content] Initializing...');
 
-  // Create instances
-  actionExecutor = new ActionExecutor();
-  stateCapturer = new StateCapturer();
-
-  // Create overlay UI
-  createOverlay();
-
-  // Set up message listener
-  browser.runtime.onMessage.addListener(handleMessage);
-
-  // Initial security check
-  performSecurityCheck();
-
-  // Set up DOM observer for dynamic content
-  setupDOMObserver();
-
   isInitialized = true;
+  browser.runtime.onMessage.addListener(handleMessage);
+  if (!isTopDocument) return;
+  stateCapturer = new StateCapturer();
+  createOverlay();
+  performSecurityCheck();
+  setupDOMObserver();
   console.log('[Co-Browser Content] Initialized');
 }
 
@@ -167,9 +158,19 @@ function makeDraggable(element, key) {
  */
 async function handleMessage(message, sender, sendResponse) {
   console.log('[Co-Browser Content] Received:', message.type);
+  actionExecutor ??= new ActionExecutor();
+  stateCapturer ??= new StateCapturer();
 
   try {
     switch (message.type) {
+      case 'frame.tree':
+        return describeFrameTree(window);
+      case 'frame.hiddenChildren':
+        return hiddenChildFrames();
+      case 'frame.hitTest':
+        return hitTestFrame(message.payload);
+      case 'frame.match':
+        return actionExecutor.findAllElements({ ...message.payload, frameLocal: true, limit: Infinity }).length;
       // Connection events
       case 'connection.established':
         updateModeIndicator('CLAUDE');
@@ -190,85 +191,46 @@ async function handleMessage(message, sender, sendResponse) {
         return { success: true };
 
       case 'command.click':
-        showActionOverlay('Clicking...');
-        const clickResult = await actionExecutor.click(message.payload);
-        hideActionOverlay();
-        sendActionResult('command.click', message.correlationId, clickResult);
-        return clickResult;
-
       case 'command.doubleclick':
-        showActionOverlay('Double-clicking...');
-        const dblClickResult = await actionExecutor.doubleClick(message.payload);
-        hideActionOverlay();
-        sendActionResult('command.doubleclick', message.correlationId, dblClickResult);
-        return dblClickResult;
-
       case 'command.rightclick':
-        showActionOverlay('Right-clicking...');
-        const rightClickResult = await actionExecutor.rightClick(message.payload);
-        hideActionOverlay();
-        sendActionResult('command.rightclick', message.correlationId, rightClickResult);
-        return rightClickResult;
-
       case 'command.drag':
-        showActionOverlay('Dragging...');
-        const dragResult = await actionExecutor.drag(message.payload);
-        hideActionOverlay();
-        sendActionResult('command.drag', message.correlationId, dragResult);
-        return dragResult;
-
       case 'command.type':
-        showActionOverlay('Typing...');
-        const typeResult = await actionExecutor.type(message.payload);
-        hideActionOverlay();
-        sendActionResult('command.type', message.correlationId, typeResult);
-        return typeResult;
-
-      case 'command.scroll':
-        showActionOverlay('Scrolling...');
-        const scrollResult = await actionExecutor.scroll(message.payload);
-        hideActionOverlay();
-        sendActionResult('command.scroll', message.correlationId, scrollResult);
-        return scrollResult;
+      case 'command.scroll': {
+        const action = message.type.slice('command.'.length);
+        const labels = { click: 'Clicking', doubleclick: 'Double-clicking', rightclick: 'Right-clicking',
+          drag: 'Dragging', type: 'Typing', scroll: 'Scrolling' };
+        if (isTopDocument) showActionOverlay(`${labels[action]}...`);
+        try {
+          return await actionExecutor.execute(action, message.payload);
+        } finally {
+          if (isTopDocument) hideActionOverlay();
+        }
+      }
 
       case 'command.read':
-        const readResult = await actionExecutor.read(message.payload);
-        sendActionResult('command.read', message.correlationId, readResult);
-        return readResult;
+        return await actionExecutor.read(message.payload);
 
       case 'command.queryAll':
-        const queryResult = await actionExecutor.queryAll(message.payload);
-        sendActionResult('command.queryAll', message.correlationId, queryResult);
-        return queryResult;
+        return await actionExecutor.queryAll(message.payload);
 
       case 'command.screenshot':
         // Screenshot is handled by background script
         return { success: true };
 
       case 'command.getIdentity':
-        const identity = stateCapturer.captureIdentity();
-        sendActionResult('command.getIdentity', message.correlationId, identity);
-        return identity;
+        return stateCapturer.captureIdentity();
 
       case 'command.getStructure':
-        const structure = stateCapturer.captureStructure();
-        sendActionResult('command.getStructure', message.correlationId, structure);
-        return structure;
+        return stateCapturer.captureStructure();
 
       case 'command.getSection':
-        const section = stateCapturer.captureSection(message.payload || {});
-        sendActionResult('command.getSection', message.correlationId, section);
-        return section;
+        return stateCapturer.captureSection(message.payload, actionExecutor.findElement(message.payload));
 
       case 'command.getState':
-        const state = stateCapturer.captureState(message.payload || {});
-        sendActionResult('command.getState', message.correlationId, state);
-        return state;
+        return stateCapturer.captureState(message.payload || {});
 
       case 'command.getScreenCoordinates':
-        const coordsResult = await actionExecutor.getElementScreenCoordinates(message.payload);
-        sendActionResult('command.getScreenCoordinates', message.correlationId, coordsResult);
-        return coordsResult;
+        return await actionExecutor.getElementScreenCoordinates(message.payload);
 
       // Handoff UI
       case 'handoff.show':
@@ -288,32 +250,53 @@ async function handleMessage(message, sender, sendResponse) {
 
       default:
         console.warn('[Co-Browser Content] Unknown message type:', message.type);
-        // Send error result back so server doesn't timeout
-        if (message.correlationId) {
-          sendActionResult(message.type, message.correlationId, { success: false, error: 'Unknown message type' });
-        }
         return { success: false, error: 'Unknown message type' };
     }
   } catch (error) {
     console.error('[Co-Browser Content] Error handling message:', error);
-    // Send error result back to server so it doesn't timeout waiting
-    if (message.correlationId) {
-      sendActionResult(message.type, message.correlationId, { success: false, error: error.message });
-    }
     return { success: false, error: error.message };
   }
 }
 
-/**
- * Send action result to background
- */
-function sendActionResult(actionType, correlationId, result) {
-  browser.runtime.sendMessage({
-    type: 'action.result',
-    actionType,
-    correlationId,
-    result
-  });
+function describeFrameTree(frame) {
+  const children = [];
+  for (let index = 0; index < frame.length; index++) {
+    children.push(describeFrameTree(frame[index]));
+  }
+  return { id: browser.runtime.getFrameId(frame), children };
+}
+
+function hiddenChildFrames(root = document) {
+  const hidden = [];
+  for (const element of root.querySelectorAll('*')) {
+    if (element.shadowRoot) hidden.push(...hiddenChildFrames(element.shadowRoot));
+    if (!element.matches('iframe, frame')) continue;
+    const { width, height } = element.getBoundingClientRect();
+    if (width <= 1 || height <= 1 || getComputedStyle(element).visibility !== 'visible') {
+      hidden.push(browser.runtime.getFrameId(element));
+    }
+  }
+  return hidden;
+}
+
+function hitTestFrame({ x = innerWidth / 2, y = innerHeight / 2 }) {
+  const point = { x, y };
+  const element = actionExecutor.elementAtPoint(x, y);
+  if (!element) return { success: false, error: 'No element at the viewport point' };
+  if (!element.matches('iframe, frame')) return { point };
+
+  const rect = element.getBoundingClientRect();
+  const style = getComputedStyle(element);
+  const offsetX = element.clientLeft + parseFloat(style.paddingLeft);
+  const offsetY = element.clientTop + parseFloat(style.paddingTop);
+  const childX = (x - rect.left) * element.offsetWidth / rect.width - offsetX;
+  const childY = (y - rect.top) * element.offsetHeight / rect.height - offsetY;
+  const width = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const height = element.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  if (!(childX >= 0 && childX < width && childY >= 0 && childY < height)) {
+    return { success: false, error: 'The viewport point is outside the frame content' };
+  }
+  return { frameId: browser.runtime.getFrameId(element), point: { x: childX, y: childY } };
 }
 
 /**

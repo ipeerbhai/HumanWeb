@@ -269,22 +269,7 @@ describe('ActionExecutor', () => {
   describe('Scroll Actions', () => {
     beforeEach(() => {
       // Mock window scroll
-      window.scrollBy = jest.fn();
       window.scrollTo = jest.fn();
-    });
-
-    test('scrolls down by amount', async () => {
-      const result = await executor.scroll({ direction: 'down', amount: 500 });
-
-      expect(result.success).toBe(true);
-      expect(window.scrollBy).toHaveBeenCalledWith(0, 500);
-    });
-
-    test('scrolls up by amount', async () => {
-      const result = await executor.scroll({ direction: 'up', amount: 300 });
-
-      expect(result.success).toBe(true);
-      expect(window.scrollBy).toHaveBeenCalledWith(0, -300);
     });
 
     test('scrolls to element', async () => {

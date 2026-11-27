@@ -445,7 +445,7 @@ function setupContextMenu() {
         linkUrl: info.linkUrl,
         srcUrl: info.srcUrl,
         pageUrl: info.pageUrl
-      });
+      }, { frameId: 0 });
     }
   });
 }
@@ -457,16 +457,6 @@ async function handleContentScriptMessage(message, sender) {
   console.log('[Co-Browser] Content script message:', message.type);
 
   switch (message.type) {
-    case 'action.result':
-      // Forward action result to service
-      wsManager.send({
-        type: `${message.actionType}.result`,
-        session_id: currentSessionId,
-        correlation_id: message.correlationId,
-        payload: message.result
-      });
-      return { success: true };
-
     case 'state.captured':
       // Forward captured state to service
       wsManager.send({
@@ -650,7 +640,7 @@ function waitForTabLoad(tabId, timeoutMs = 30000) {
 async function waitForContentScript(tabId, maxRetries = 15, delayMs = 200) {
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     try {
-      await browser.tabs.sendMessage(tabId, { type: 'command.navigate' });
+      await browser.tabs.sendMessage(tabId, { type: 'command.navigate' }, { frameId: 0 });
       return; // Content script responded — it's ready
     } catch (e) {
       if (attempt < maxRetries - 1) {
@@ -803,7 +793,7 @@ async function handleNativeClickCommand(message) {
     const coordsResult = await browser.tabs.sendMessage(tabs[0].id, {
       type: 'command.getScreenCoordinates',
       payload: { selector, xpath, index }
-    });
+    }, { frameId: 0 });
 
     if (!coordsResult.success) {
       throw new Error(coordsResult.error || 'Failed to get screen coordinates');
@@ -914,57 +904,210 @@ async function handleNativeHotkeyCommand(message) {
   }
 }
 
-/**
- * Forward command to a tab's content script.
- * Respects tab_id routing and claim semantics (backwards compatible —
- * omitting tab_id routes to the active tab as before).
- */
-async function forwardCommandToTab(message) {
-  const sendErrorResult = (error) => {
-    wsManager.send({
-      type: `${message.type}.result`,
-      session_id: currentSessionId,
-      correlation_id: message.id,
-      payload: { success: false, error }
-    });
-  };
+const frameReads = new Set(['command.getStructure', 'command.queryAll', 'command.read', 'command.getSection']);
+const frameActions = new Set(['command.click', 'command.doubleclick', 'command.rightclick', 'command.drag',
+  'command.type', 'command.scroll']);
+const failure = error => ({ success: false, error });
+const pause = delay => new Promise(resolve => setTimeout(resolve, delay));
 
-  // Resolve target tab (honours tab_id + claim checks)
-  const { tabId, error: tabError } = await resolveCommandTab(message);
-  if (!tabId) {
-    sendErrorResult(tabError || 'No active tab');
-    return { success: false, error: tabError || 'No active tab' };
+function sendToFrame(tabId, frameId, type, payload) {
+  return browser.tabs.sendMessage(tabId, { type, payload }, { frameId });
+}
+
+async function probeFrame(tabId, frameId, type, payload) {
+  let timer;
+  try {
+    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); });
+    return await Promise.race([sendToFrame(tabId, frameId, type, payload), timeout]) ?? null;
+  } catch (error) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function renderedFrames(tabId) {
+  const tree = await probeFrame(tabId, 0, 'frame.tree');
+  const frameIds = [];
+  async function visit({ id, children }) {
+    if (id < 0) return;
+    frameIds.push(id);
+    if (!children.length) return;
+    const hidden = await probeFrame(tabId, id, 'frame.hiddenChildren');
+    const visible = children.filter(child => !Array.isArray(hidden) || !hidden.includes(child.id));
+    await Promise.all(visible.map(visit));
+  }
+  await visit(tree?.children ? tree : { id: 0, children: [] });
+  return frameIds.sort((a, b) => a - b);
+}
+
+async function locatePoint(tabId, point) {
+  let frameId = 0;
+  while (frameId >= 0) {
+    const hit = await probeFrame(tabId, frameId, 'frame.hitTest', point);
+    if (!hit) break;
+    if (hit.success === false) return hit;
+    if (hit.frameId === undefined) return { frameId, point: hit.point };
+    ({ frameId, point } = hit);
+  }
+  return failure('The frame at the viewport point is unavailable');
+}
+
+function frameLocator(frameId, kind, locator, index) {
+  return `@frame[${frameId},${kind}${index === undefined ? '' : `,${index}`}]:${locator}`;
+}
+
+function parseFrameLocator(locator) {
+  const match = /^@frame\[(\d+),(selector|xpath)(?:,(\d+))?\]:([\s\S]+)$/.exec(locator);
+  if (!match) return null;
+  const [, frameId, kind, index, value] = match;
+  return { frameId: Number(frameId), kind, value, index: index === undefined ? undefined : Number(index) };
+}
+
+function qualifyLocators(result, frameId) {
+  if (frameId === 0) return result;
+  const keys = ['landmarks', 'headings', 'actions', 'repeated_regions', 'inputs', 'buttons', 'links', 'suggestions'];
+  for (const key of keys) {
+    for (const row of result[key] || []) {
+      if (row.selector) row.selector = frameLocator(frameId, 'selector', row.selector);
+      if (row.item_selector) row.item_selector = frameLocator(frameId, 'selector', row.item_selector);
+      if (row.xpath) row.xpath = frameLocator(frameId, 'xpath', row.xpath);
+    }
+  }
+  return result;
+}
+
+async function collectFrameReads(tabId, type, payload, frameIds) {
+  const replies = await Promise.all(frameIds.map(id => probeFrame(tabId, id, type, payload)));
+  const skipped = replies.filter(reply => reply === null).length;
+  const frames = replies.flatMap((reply, i) => reply && reply.success !== false ? [[frameIds[i], reply]] : []);
+  let combined = replies.find(Boolean) || failure('No document was available to read');
+  if (frames.length && type === 'command.getStructure') {
+    combined = { landmarks: [], headings: [], actions: [], repeated_regions: [], counts: {}, scroll_pages: 1 };
+    for (const [id, reply] of frames) {
+      qualifyLocators(reply, id);
+      for (const key of ['landmarks', 'headings', 'actions', 'repeated_regions']) combined[key].push(...reply[key]);
+      for (const [key, value] of Object.entries(reply.counts)) combined.counts[key] = (combined.counts[key] || 0) + value;
+      combined.scroll_pages = Math.max(combined.scroll_pages, reply.scroll_pages);
+    }
+  } else if (frames.length) {
+    const elements = [];
+    let total = 0;
+    let iframeScoped = 0;
+    const kind = payload.selector ? 'selector' : 'xpath';
+    for (const [id, reply] of frames) {
+      for (const row of reply.elements.slice(0, (payload.limit || 50) - elements.length)) {
+        const exact = frameLocator(id, kind, payload[kind], row.index);
+        const selector = row.selector && id ? frameLocator(id, 'selector', row.selector) : row.selector;
+        const xpath = row.xpath && id ? frameLocator(id, 'xpath', row.xpath) : row.xpath;
+        elements.push({ ...row, selector: selector || exact, xpath: xpath || exact,
+          index: total + row.index, ...(id ? { iframe: true } : {}) });
+        if (id) iframeScoped++;
+      }
+      total += reply.total;
+    }
+    combined = { success: true, count: elements.length, elements, total, iframe_scoped: iframeScoped };
+  }
+  return skipped ? { ...combined, skipped_frames: skipped } : combined;
+}
+
+async function locateSelector(tabId, payload) {
+  const deadline = Date.now() + 3000;
+  do {
+    const frames = await renderedFrames(tabId);
+    const counts = await Promise.all(frames.map(id => probeFrame(tabId, id, 'frame.match', payload)));
+    const skipped = counts.filter(count => typeof count !== 'number').length;
+    let index = payload.index ?? 0;
+    for (let i = 0; i < frames.length; i++) {
+      const count = typeof counts[i] === 'number' ? counts[i] : 0;
+      if (index >= 0 && index < count) return { frameId: frames[i], index, skipped };
+      index -= count;
+    }
+    if (Date.now() >= deadline) return { skipped };
+    await pause(100);
+  } while (true);
+}
+
+async function runFrameCommand(tabId, type, payload) {
+  if (type === 'command.getSection' && payload.xpath) delete payload.selector;
+  const locator = parseFrameLocator(payload.selector || payload.xpath);
+  if (locator) {
+    delete payload.selector;
+    delete payload.xpath;
+    payload[locator.kind] = locator.value;
+    payload.index = locator.index ?? payload.index;
+  }
+  if (type === 'command.getStructure' || type === 'command.queryAll') {
+    const ids = locator ? [locator.frameId] : await renderedFrames(tabId);
+    const result = await collectFrameReads(tabId, type, payload, ids);
+    return locator && result.skipped_frames ? failure('The locator frame is gone. Read the page again.') : result;
   }
 
-  // Retry loop: after a click causes cross-domain navigation, the content
-  // script on the new domain needs time to initialize. Retry on connection
-  // errors to handle this race condition (mirrors waitForContentScript logic).
-  const maxRetries = 10;
-  const retryDelayMs = 300;
+  let frameId = locator?.frameId ?? 0;
+  let skipped = 0;
+  if ((payload.selector || payload.xpath) && !locator) {
+    const target = await locateSelector(tabId, payload);
+    skipped = target.skipped;
+    if (target.frameId !== undefined) {
+      frameId = target.frameId;
+      payload.index = target.index;
+    }
+  } else if (!locator && (type === 'command.scroll' || (payload.x != null && payload.y != null))) {
+    const target = await locatePoint(tabId, { x: payload.x, y: payload.y });
+    if (target.success === false) return target;
+    frameId = target.frameId;
+    if (type === 'command.scroll') payload.framePoint = target.point;
+    else Object.assign(payload, target.point);
+  }
 
-  for (let attempt = 0; attempt < maxRetries; attempt++) {
-    try {
-      const response = await browser.tabs.sendMessage(tabId, {
-        type: message.type,
-        payload: message.payload,
-        correlationId: message.id
-      });
-      return response;
-    } catch (error) {
-      const isConnectionError = error.message?.includes('Could not establish connection');
-      if (isConnectionError && attempt < maxRetries - 1) {
-        console.log(`[Co-Browser] Retry ${attempt + 1}/${maxRetries} for ${message.type}: content script not ready, waiting ${retryDelayMs}ms...`);
-        await new Promise(r => setTimeout(r, retryDelayMs));
-      } else {
-        console.error('[Co-Browser] Failed to forward command:', error);
-        sendErrorResult(error.message || 'Content script not available');
-        return { success: false, error: error.message };
-      }
+  if (type === 'command.drag') {
+    const target = parseFrameLocator(payload.targetSelector);
+    if (target) {
+      if (target.frameId !== frameId) return failure('Drag source and target must be in the same frame');
+      payload.dragTarget = { frameLocal: true, [target.kind]: target.value, index: target.index };
+    } else if (payload.targetX != null && payload.targetY != null) {
+      const hit = await locatePoint(tabId, { x: payload.targetX, y: payload.targetY });
+      if (hit.success === false) return hit;
+      if (hit.frameId !== frameId) return failure('Drag source and target must be in the same frame');
+      ({ x: payload.targetX, y: payload.targetY } = hit.point);
+    } else if (payload.targetSelector) {
+      payload.dragTarget = { frameLocal: true, selector: payload.targetSelector };
     }
   }
 
-  sendErrorResult('No active tab');
-  return { success: false, error: 'No active tab' };
+  if (frameReads.has(type)) {
+    const result = await probeFrame(tabId, frameId, type, payload);
+    if (!result && locator) return failure('The locator frame is gone. Read the page again.');
+    const reply = qualifyLocators(result || failure('The document is unavailable'), frameId);
+    if (frameId && type === 'command.getSection' && reply.selector) {
+      reply.selector = frameLocator(frameId, payload.xpath ? 'xpath' : 'selector', reply.selector, payload.index);
+    }
+    return skipped ? { ...reply, skipped_frames: skipped } : reply;
+  }
+  try {
+    return await sendToFrame(tabId, frameId, type, payload);
+  } catch (error) {
+    return failure(locator ? 'The locator frame is gone. Read the page again.' : 'The action frame is unavailable');
+  }
+}
+
+// Resolve claims first, retry after navigation, then send exactly one socket result.
+async function forwardCommandToTab(message) {
+  const { tabId, error } = await resolveCommandTab(message);
+  let result = failure(error || 'No active tab');
+  if (tabId) {
+    try {
+      await waitForContentScript(tabId);
+      const frameAware = frameReads.has(message.type) || frameActions.has(message.type);
+      result = frameAware ? await runFrameCommand(tabId, message.type, { ...message.payload, frameLocal: true }) :
+        await sendToFrame(tabId, 0, message.type, message.payload);
+    } catch (error) {
+      result = failure(error.message || 'Content script not available');
+    }
+  }
+  wsManager.send({ type: `${message.type}.result`, session_id: currentSessionId,
+    correlation_id: message.id, payload: result });
+  return result;
 }
 
 /**
@@ -974,7 +1117,7 @@ async function notifyAllTabs(message) {
   const tabs = await browser.tabs.query({});
   for (const tab of tabs) {
     try {
-      await browser.tabs.sendMessage(tab.id, message);
+      await browser.tabs.sendMessage(tab.id, message, { frameId: 0 });
     } catch (error) {
       // Tab might not have content script loaded
     }
@@ -988,7 +1131,7 @@ async function notifyActiveTab(message) {
   const tabs = await browser.tabs.query({ active: true, currentWindow: true });
   if (tabs.length > 0) {
     try {
-      await browser.tabs.sendMessage(tabs[0].id, message);
+      await browser.tabs.sendMessage(tabs[0].id, message, { frameId: 0 });
     } catch (error) {
       console.error('[Co-Browser] Failed to notify active tab:', error);
     }

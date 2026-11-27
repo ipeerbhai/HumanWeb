@@ -636,19 +636,20 @@ class StateCapturer {
    * @param {object} options - { selector, maxChars, fields, limit }
    * @returns {object}
    */
-  captureSection(options = {}) {
+  captureSection(options = {}, root) {
     const { selector, xpath, maxChars = 3000, fields = null, limit = 25 } = options;
 
     if (!selector && !xpath) {
       return { success: false, error: 'selector or xpath is required' };
     }
 
-    let root;
-    if (xpath) {
-      const xpathResult = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
-      root = xpathResult.singleNodeValue;
-    } else {
-      root = document.querySelector(selector);
+    if (root === undefined) {
+      if (xpath) {
+        const result = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
+        root = result.singleNodeValue;
+      } else {
+        root = document.querySelector(selector);
+      }
     }
     if (!root) {
       return { success: false, error: `${xpath ? 'XPath' : 'Selector'} '${xpath || selector}' not found` };
