@@ -6,11 +6,12 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
@@ -19,6 +20,7 @@ from select import select
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
+from types import FrameType
 from typing import Any
 
 import httpx
@@ -132,6 +134,37 @@ def text_content(reply: types.CallToolResult) -> str:
 
 
 @contextmanager
+def _defer_ctrl_c() -> Iterator[None]:
+    interrupted = False
+
+    def defer(_signal: int, _frame: FrameType | None) -> None:
+        nonlocal interrupted
+        interrupted = True
+
+    previous = signal.signal(signal.SIGINT, defer)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        if interrupted:
+            signal.raise_signal(signal.SIGINT)
+
+
+def _stop_process_group(process: subprocess.Popen[bytes]) -> None:
+    with _defer_ctrl_c():
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            # Escalate for the whole group below, including any surviving grandchildren.
+            pass
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=5)
+
+
+@contextmanager
 def _process(
     command: list[str],
     log: Path,
@@ -140,20 +173,18 @@ def _process(
     pass_fds: tuple[int, ...] = (),
 ) -> Iterator[subprocess.Popen[bytes]]:
     with log.open("wb") as output:
-        process = subprocess.Popen(
-            command, cwd=REPO, env=env, stdin=subprocess.DEVNULL,
-            stdout=output, stderr=subprocess.STDOUT, pass_fds=pass_fds,
-        )
+        process = None
         try:
+            with _defer_ctrl_c():
+                process = subprocess.Popen(
+                    command, cwd=REPO, env=env, stdin=subprocess.DEVNULL,
+                    stdout=output, stderr=subprocess.STDOUT, pass_fds=pass_fds,
+                    start_new_session=True,
+                )
             yield process
         finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
+            if process is not None:
+                _stop_process_group(process)
 
 
 @contextmanager
@@ -257,6 +288,22 @@ def _extension_uuid(profile: Path, addon_id: str) -> str | None:
     return None
 
 
+class FirefoxProcessGroup(Service):
+    def _start_process(self, path: str) -> None:
+        with _defer_ctrl_c():
+            super()._start_process(path)
+
+    def _terminate_process(self) -> None:
+        process = self.process
+        if process is not None:
+            try:
+                _stop_process_group(process)
+            finally:
+                if process.stdin is not None:
+                    process.stdin.close()
+                self.process = None
+
+
 @contextmanager
 def _firefox(
     root: Path, extension: Path, env: dict[str, str],
@@ -267,23 +314,27 @@ def _firefox(
     for argument in ("-headless", "-profile", str(profile)):
         options.add_argument(argument)
     options.set_preference("layout.css.devPixelsPerPx", "1.0")
-    log = root / "geckodriver.log"
-    service = Service(
-        "/snap/bin/geckodriver", service_args=["--profile-root", str(root), "--allow-system-access"],
-        env=env, log_output=str(log),
-    )
-    with Firefox(options=options, service=service) as driver:
-        assert driver.capabilities["moz:headless"] is True
-        assert Path(driver.capabilities["moz:profile"]).resolve() == profile.resolve()
-        driver.set_page_load_timeout(15)
-        driver.set_script_timeout(6)
-        addon = driver.install_web_extension(str(extension), permanent=False)
-        uuid = WebDriverWait(driver, 10).until(
-            lambda _: _extension_uuid(profile, addon.id),
-            "Firefox did not write the temporary extension's internal UUID",
+    with (root / "geckodriver.log").open("wb") as output:
+        service = FirefoxProcessGroup(
+            "/snap/bin/geckodriver",
+            service_args=["--profile-root", str(root), "--allow-system-access"],
+            env=env, log_output=output, popen_kw={"start_new_session": True},
         )
-        driver.set_window_rect(width=3500, height=1500)
-        yield driver, f"moz-extension://{uuid}/popup/popup.html"
+        try:
+            with Firefox(options=options, service=service) as driver:
+                assert driver.capabilities["moz:headless"] is True
+                assert Path(driver.capabilities["moz:profile"]).resolve() == profile.resolve()
+                driver.set_page_load_timeout(15)
+                driver.set_script_timeout(6)
+                addon = driver.install_web_extension(str(extension), permanent=False)
+                uuid = WebDriverWait(driver, 10).until(
+                    lambda _: _extension_uuid(profile, addon.id),
+                    "Firefox did not write the temporary extension's internal UUID",
+                )
+                driver.set_window_rect(width=3500, height=1500)
+                yield driver, f"moz-extension://{uuid}/popup/popup.html"
+        finally:
+            service._terminate_process()
 
 
 def _open_popup(driver: Firefox, url: str) -> None:

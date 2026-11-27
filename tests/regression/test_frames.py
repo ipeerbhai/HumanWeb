@@ -1,4 +1,5 @@
 """R1: structure, selector reads, coordinate clicks, and container scrolling."""
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -16,7 +17,11 @@ TARGET_POINT = {"x": 120, "y": 96}
 def framed(request: pytest.FixtureRequest, browser_session: BrowserSession) -> bool:
     browser_session.open_page(browser_session.outer_url if request.param else browser_session.inner_url)
     with content_document(browser_session, request.param):
-        assert browser_session.driver.find_element(By.CSS_SELECTOR, TARGET_SELECTOR).text == ENTRIES[1]
+        WebDriverWait(browser_session.driver, 10).until(
+            lambda driver: driver.execute_script("return document.readyState === 'complete'")
+            and driver.find_element(By.CSS_SELECTOR, TARGET_SELECTOR).text == ENTRIES[1],
+            "The fixture document did not finish loading",
+        )
     return request.param
 
 
@@ -42,7 +47,23 @@ def test_structure_includes_entries(call_tool: CallTool) -> None:
 def test_read_finds_inner_selector(call_tool: CallTool) -> None:
     reply = call_tool("cobrowser_read", {"selector": TARGET_SELECTOR})
     text = text_content(reply)
-    assert not reply.isError and ENTRIES[1] in text, f"Selector did not find the inner entry: {text[:600]}"
+    assert not reply.isError, text[:600]
+    wrapper_prefix = f"Text content from {TARGET_SELECTOR}:\n\n"
+    if text.startswith(wrapper_prefix):
+        value = text.removeprefix(wrapper_prefix)
+    else:
+        header, separator, body = text.partition("\n\nResult: ")
+        if separator:
+            assert header == f"Read from {TARGET_SELECTOR}", text[:600]
+        try:
+            payload = json.loads(body if separator else text)
+        except json.JSONDecodeError:
+            pytest.fail(f"Expected a successful selector read: {text[:600]}", pytrace=False)
+        assert payload.get("success") is True, text[:600]
+        result = payload if separator else payload.get("result", {})
+        assert result.get("success") is True, text[:600]
+        value = result.get("value")
+    assert value == ENTRIES[1], f"Expected the element's own text, got {value!r}"
 
 
 def test_coordinate_click_selects_entry(
@@ -61,6 +82,7 @@ def test_scroll_moves_content_container(
 ) -> None:
     driver = browser_session.driver
     with content_document(browser_session, framed):
+        driver.execute_script("document.querySelector('main').scrollTop = 0")
         assert driver.execute_script("return document.querySelector('main').scrollTop") == 0
         assert driver.execute_script("return document.documentElement.scrollHeight === innerHeight")
     reply = call_tool("cobrowser_scroll", {"direction": "down", "amount": 400})
