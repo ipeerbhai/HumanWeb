@@ -1373,12 +1373,15 @@ async def handle_mcp_tools_call(
                 "isError": is_error
             }
 
+        inner = result.get("result")
         return {
             "content": [{
                 "type": "text",
                 "text": json.dumps(result)
             }],
-            "isError": not result.get("success", False)
+            "isError": not result.get("success", False) or (
+                isinstance(inner, dict) and inner.get("success") is False
+            )
         }
 
     except asyncio.TimeoutError:
