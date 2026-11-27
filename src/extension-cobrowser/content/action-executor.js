@@ -6,10 +6,7 @@
  */
 
 class ActionExecutor {
-  constructor(doc = document) {
-    this.doc = doc;
-    this.win = doc.defaultView;
-
+  constructor() {
     // Password-related patterns for security checks
     this.passwordPatterns = [
       /password/i,
@@ -56,26 +53,26 @@ class ActionExecutor {
   async typeHumanLike(element, text) {
     for (const char of Array.from(text)) {
       const keyInit = { key: char, bubbles: true, cancelable: true };
-      element.dispatchEvent(new this.win.KeyboardEvent('keydown', keyInit));
-      element.dispatchEvent(new this.win.KeyboardEvent('keypress', keyInit));
+      element.dispatchEvent(new KeyboardEvent('keydown', keyInit));
+      element.dispatchEvent(new KeyboardEvent('keypress', keyInit));
 
       element.value = (element.value || '') + char;
       // InputEvent carries inputType/data that some frameworks rely on;
       // fall back to a plain Event in environments without the constructor.
       let inputEvt;
-      if (typeof this.win.InputEvent === 'function') {
-        inputEvt = new this.win.InputEvent('input', {
+      if (typeof InputEvent === 'function') {
+        inputEvt = new InputEvent('input', {
           bubbles: true,
           cancelable: false,
           data: char,
           inputType: 'insertText'
         });
       } else {
-        inputEvt = new this.win.Event('input', { bubbles: true, cancelable: false });
+        inputEvt = new Event('input', { bubbles: true, cancelable: false });
       }
       element.dispatchEvent(inputEvt);
 
-      element.dispatchEvent(new this.win.KeyboardEvent('keyup', keyInit));
+      element.dispatchEvent(new KeyboardEvent('keyup', keyInit));
 
       await this.humanDelay(this.keyDelayMinMs, this.keyDelayMaxMs);
     }
@@ -116,21 +113,21 @@ class ActionExecutor {
     }
 
     // Add window position on screen
-    const screenX = this.win.screenX + offsetX;
-    const screenY = this.win.screenY + offsetY;
+    const screenX = window.screenX + offsetX;
+    const screenY = window.screenY + offsetY;
 
     return {
       screenX,
       screenY,
       debug: {
-        windowScreenX: this.win.screenX,
-        windowScreenY: this.win.screenY,
-        windowOuterWidth: this.win.outerWidth,
-        windowOuterHeight: this.win.outerHeight,
-        windowInnerWidth: this.win.innerWidth,
-        windowInnerHeight: this.win.innerHeight,
-        screenLeft: this.win.screenLeft,  // Alternative to screenX
-        screenTop: this.win.screenTop,    // Alternative to screenY
+        windowScreenX: window.screenX,
+        windowScreenY: window.screenY,
+        windowOuterWidth: window.outerWidth,
+        windowOuterHeight: window.outerHeight,
+        windowInnerWidth: window.innerWidth,
+        windowInnerHeight: window.innerHeight,
+        screenLeft: window.screenLeft,  // Alternative to screenX
+        screenTop: window.screenTop,    // Alternative to screenY
         rectLeft: rect.left,
         rectTop: rect.top,
         rectWidth: rect.width,
@@ -204,7 +201,7 @@ class ActionExecutor {
    * @param {number} index - Which match to return
    * @returns {Element|null}
    */
-  findInShadowDOM(selector, root = this.doc, index = 0) {
+  findInShadowDOM(selector, root = document, index = 0) {
     // First check light DOM at this level
     const elements = root.querySelectorAll(selector);
     if (elements.length > index) {
@@ -236,7 +233,7 @@ class ActionExecutor {
    */
   findInIframes(selector, index = 0) {
     let foundCount = 0;
-    const iframes = this.doc.querySelectorAll('iframe');
+    const iframes = document.querySelectorAll('iframe');
 
     for (const iframe of iframes) {
       try {
@@ -274,18 +271,18 @@ class ActionExecutor {
     const index = options.index || 0;
 
     if (options.frameLocal && (options.selector || options.xpath)) {
-      return this.findAllElements({ ...options, limit: index + 1 })[index] || null;
+      return this.findAllElements({ ...options, matchLookup: true, limit: index + 1 })[index] || null;
     }
 
     if (options.selector) {
       // 1. Try main document light DOM first
-      const elements = this.doc.querySelectorAll(options.selector);
+      const elements = document.querySelectorAll(options.selector);
       if (elements.length > index) {
         return elements[index];
       }
 
       // 2. Try shadow DOM trees
-      const shadowEl = this.findInShadowDOM(options.selector, this.doc, index);
+      const shadowEl = this.findInShadowDOM(options.selector, document, index);
       if (shadowEl) {
         return shadowEl;
       }
@@ -303,11 +300,11 @@ class ActionExecutor {
 
     if (options.xpath) {
       // Try main document first
-      const result = this.doc.evaluate(
+      const result = document.evaluate(
         options.xpath,
-        this.doc,
+        document,
         null,
-        this.win.XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,
+        XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,
         null
       );
       if (result.snapshotLength > index) {
@@ -315,7 +312,7 @@ class ActionExecutor {
       }
 
       // Try same-origin iframes for XPath
-      const iframes = this.doc.querySelectorAll('iframe');
+      const iframes = document.querySelectorAll('iframe');
       let foundCount = result.snapshotLength;
 
       for (const iframe of iframes) {
@@ -327,7 +324,7 @@ class ActionExecutor {
             options.xpath,
             iframeDoc,
             null,
-            this.win.XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,
+            XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,
             null
           );
 
@@ -355,7 +352,7 @@ class ActionExecutor {
   }
 
   elementAtPoint(x, y) {
-    let element = this.doc.elementFromPoint(x, y);
+    let element = document.elementFromPoint(x, y);
     while (element?.shadowRoot?.elementFromPoint) {
       const inside = element.shadowRoot.elementFromPoint(x, y);
       if (!inside || inside === element) break;
@@ -414,7 +411,7 @@ class ActionExecutor {
             options.xpath,
             root,
             null,
-            this.win.XPathResult.ORDERED_NODE_ITERATOR_TYPE,
+            XPathResult.ORDERED_NODE_ITERATOR_TYPE,
             null
           );
           let node;
@@ -423,11 +420,12 @@ class ActionExecutor {
           }
         }
       } catch (e) {
-        if (options.frameLocal && root === this.doc) throw e;
+        if (options.frameLocal && root === document && (options.selector || options.matchLookup)) throw e;
         return;
       }
 
       for (const el of matches) {
+        if (!options.frameLocal && el.nodeType !== Node.ELEMENT_NODE) continue;
         if (iframe) el._cobrowserIframe = iframe;
         results.push(el);
         if (results.length >= limit) return;
@@ -437,7 +435,7 @@ class ActionExecutor {
     if (!options.selector && !options.xpath) return results;
 
     const descendShadow = (root, iframe, depth) => {
-      if (results.length >= limit || depth >= 8) return;
+      if (results.length >= limit || (!options.matchLookup && depth >= 8)) return;
       let hosts;
       try {
         hosts = root.querySelectorAll('*');
@@ -477,7 +475,7 @@ class ActionExecutor {
       }
     };
 
-    visitFrame(this.doc);
+    visitFrame(document);
 
     return results;
   }
@@ -541,8 +539,8 @@ class ActionExecutor {
     let current = element;
     let parent = current.parentElement;
 
-    while (parent && parent !== this.doc.body && parent !== this.doc.documentElement) {
-      const style = this.win.getComputedStyle(parent);
+    while (parent && parent !== document.body && parent !== document.documentElement) {
+      const style = window.getComputedStyle(parent);
       const isScrollable =
         style.overflowY === 'auto' || style.overflowY === 'scroll' ||
         style.overflow === 'auto' || style.overflow === 'scroll';
@@ -613,7 +611,7 @@ class ActionExecutor {
 
       // Use native click for standard elements (creates trusted event that can open popups)
       // Only use synthetic events for canvas or coordinate-based clicks
-      const isCanvasElement = element instanceof this.win.HTMLCanvasElement;
+      const isCanvasElement = element instanceof HTMLCanvasElement;
 
       if (!isCoordinateClick && !isCanvasElement && element.click) {
         // Native click - creates trusted event (isTrusted = true)
@@ -624,8 +622,8 @@ class ActionExecutor {
         if (element.tagName === 'A' || element.tagName === 'BUTTON' ||
             element.getAttribute('role') === 'button' || element.getAttribute('role') === 'link') {
           element.focus();
-          element.dispatchEvent(new this.win.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-          element.dispatchEvent(new this.win.KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+          element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+          element.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
         }
       } else {
         // Synthetic events for canvas/coordinate-based clicks
@@ -640,30 +638,30 @@ class ActionExecutor {
           clientY = rect.top + rect.height / 2;
         }
 
-        const mousedownEvent = new this.win.MouseEvent('mousedown', {
+        const mousedownEvent = new MouseEvent('mousedown', {
           bubbles: true,
           cancelable: true,
-          view: this.win,
+          view: window,
           clientX,
           clientY,
           button: 0
         });
         element.dispatchEvent(mousedownEvent);
 
-        const mouseupEvent = new this.win.MouseEvent('mouseup', {
+        const mouseupEvent = new MouseEvent('mouseup', {
           bubbles: true,
           cancelable: true,
-          view: this.win,
+          view: window,
           clientX,
           clientY,
           button: 0
         });
         element.dispatchEvent(mouseupEvent);
 
-        const clickEvent = new this.win.MouseEvent('click', {
+        const clickEvent = new MouseEvent('click', {
           bubbles: true,
           cancelable: true,
-          view: this.win,
+          view: window,
           clientX,
           clientY,
           button: 0
@@ -727,7 +725,7 @@ class ActionExecutor {
 
       // Use native events for standard elements (creates trusted events)
       // Only use synthetic events for canvas or coordinate-based clicks
-      const isCanvasElement = element instanceof this.win.HTMLCanvasElement;
+      const isCanvasElement = element instanceof HTMLCanvasElement;
 
       if (!isCoordinateClick && !isCanvasElement && element.click) {
         // Native double-click via two rapid clicks
@@ -736,8 +734,8 @@ class ActionExecutor {
         await new Promise(resolve => setTimeout(resolve, 50));
         element.click();
         // Dispatch dblclick event (still synthetic but the clicks were trusted)
-        element.dispatchEvent(new this.win.MouseEvent('dblclick', {
-          bubbles: true, cancelable: true, view: this.win, button: 0, detail: 2
+        element.dispatchEvent(new MouseEvent('dblclick', {
+          bubbles: true, cancelable: true, view: window, button: 0, detail: 2
         }));
       } else {
         // Synthetic events for canvas/coordinate-based clicks
@@ -753,21 +751,21 @@ class ActionExecutor {
 
         // Dispatch full event sequence for canvas compatibility (both Pointer and Mouse events)
         const pointerOpts = {
-          bubbles: true, cancelable: true, view: this.win, clientX, clientY,
+          bubbles: true, cancelable: true, view: window, clientX, clientY,
           button: 0, buttons: 1, pointerType: 'mouse', isPrimary: true, pointerId: 1
         };
 
         // First click - Pointer events
         element.dispatchEvent(new PointerEvent('pointerdown', { ...pointerOpts, detail: 1 }));
-        element.dispatchEvent(new this.win.MouseEvent('mousedown', {
-          bubbles: true, cancelable: true, view: this.win, clientX, clientY, button: 0, detail: 1
+        element.dispatchEvent(new MouseEvent('mousedown', {
+          bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0, detail: 1
         }));
         element.dispatchEvent(new PointerEvent('pointerup', { ...pointerOpts, buttons: 0, detail: 1 }));
-        element.dispatchEvent(new this.win.MouseEvent('mouseup', {
-          bubbles: true, cancelable: true, view: this.win, clientX, clientY, button: 0, detail: 1
+        element.dispatchEvent(new MouseEvent('mouseup', {
+          bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0, detail: 1
         }));
-        element.dispatchEvent(new this.win.MouseEvent('click', {
-          bubbles: true, cancelable: true, view: this.win, clientX, clientY, button: 0, detail: 1
+        element.dispatchEvent(new MouseEvent('click', {
+          bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0, detail: 1
         }));
 
         // Small delay between clicks
@@ -775,20 +773,20 @@ class ActionExecutor {
 
         // Second click - Pointer events
         element.dispatchEvent(new PointerEvent('pointerdown', { ...pointerOpts, detail: 2 }));
-        element.dispatchEvent(new this.win.MouseEvent('mousedown', {
-          bubbles: true, cancelable: true, view: this.win, clientX, clientY, button: 0, detail: 2
+        element.dispatchEvent(new MouseEvent('mousedown', {
+          bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0, detail: 2
         }));
         element.dispatchEvent(new PointerEvent('pointerup', { ...pointerOpts, buttons: 0, detail: 2 }));
-        element.dispatchEvent(new this.win.MouseEvent('mouseup', {
-          bubbles: true, cancelable: true, view: this.win, clientX, clientY, button: 0, detail: 2
+        element.dispatchEvent(new MouseEvent('mouseup', {
+          bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0, detail: 2
         }));
-        element.dispatchEvent(new this.win.MouseEvent('click', {
-          bubbles: true, cancelable: true, view: this.win, clientX, clientY, button: 0, detail: 2
+        element.dispatchEvent(new MouseEvent('click', {
+          bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0, detail: 2
         }));
 
         // Finally dispatch dblclick
-        element.dispatchEvent(new this.win.MouseEvent('dblclick', {
-          bubbles: true, cancelable: true, view: this.win, clientX, clientY, button: 0, detail: 2
+        element.dispatchEvent(new MouseEvent('dblclick', {
+          bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0, detail: 2
         }));
       }
 
@@ -858,10 +856,10 @@ class ActionExecutor {
       }
 
       // Dispatch mousedown with right button first for canvas compatibility
-      element.dispatchEvent(new this.win.MouseEvent('mousedown', {
+      element.dispatchEvent(new MouseEvent('mousedown', {
         bubbles: true,
         cancelable: true,
-        view: this.win,
+        view: window,
         clientX,
         clientY,
         button: 2,
@@ -869,20 +867,20 @@ class ActionExecutor {
       }));
 
       // Dispatch contextmenu event
-      element.dispatchEvent(new this.win.MouseEvent('contextmenu', {
+      element.dispatchEvent(new MouseEvent('contextmenu', {
         bubbles: true,
         cancelable: true,
-        view: this.win,
+        view: window,
         clientX,
         clientY,
         button: 2
       }));
 
       // Dispatch mouseup
-      element.dispatchEvent(new this.win.MouseEvent('mouseup', {
+      element.dispatchEvent(new MouseEvent('mouseup', {
         bubbles: true,
         cancelable: true,
-        view: this.win,
+        view: window,
         clientX,
         clientY,
         button: 2
@@ -930,7 +928,7 @@ class ActionExecutor {
       let endX, endY, targetElement;
       if (options.targetSelector) {
         targetElement = options.dragTarget ? this.findElement(options.dragTarget) :
-          this.doc.querySelector(options.targetSelector);
+          document.querySelector(options.targetSelector);
         if (!targetElement) {
           return {
             success: false,
@@ -943,7 +941,7 @@ class ActionExecutor {
       } else if (options.targetX !== undefined && options.targetY !== undefined) {
         endX = options.targetX;
         endY = options.targetY;
-        targetElement = this.doc.elementFromPoint(endX, endY);
+        targetElement = document.elementFromPoint(endX, endY);
       } else {
         return {
           success: false,
@@ -963,10 +961,10 @@ class ActionExecutor {
       await new Promise(resolve => setTimeout(resolve, 100));
 
       // Dispatch mousedown on source
-      const mousedownEvent = new this.win.MouseEvent('mousedown', {
+      const mousedownEvent = new MouseEvent('mousedown', {
         bubbles: true,
         cancelable: true,
-        view: this.win,
+        view: window,
         clientX: startX,
         clientY: startY,
         button: 0
@@ -983,29 +981,29 @@ class ActionExecutor {
         const currentX = startX + (endX - startX) * progress;
         const currentY = startY + (endY - startY) * progress;
 
-        const mousemoveEvent = new this.win.MouseEvent('mousemove', {
+        const mousemoveEvent = new MouseEvent('mousemove', {
           bubbles: true,
           cancelable: true,
-          view: this.win,
+          view: window,
           clientX: currentX,
           clientY: currentY,
           button: 0
         });
-        this.doc.dispatchEvent(mousemoveEvent);
+        document.dispatchEvent(mousemoveEvent);
 
         await new Promise(resolve => setTimeout(resolve, 20));
       }
 
       // Dispatch mouseup at target
-      const mouseupEvent = new this.win.MouseEvent('mouseup', {
+      const mouseupEvent = new MouseEvent('mouseup', {
         bubbles: true,
         cancelable: true,
-        view: this.win,
+        view: window,
         clientX: endX,
         clientY: endY,
         button: 0
       });
-      (targetElement || this.doc).dispatchEvent(mouseupEvent);
+      (targetElement || document).dispatchEvent(mouseupEvent);
 
       return { success: true };
     } catch (error) {
@@ -1054,8 +1052,8 @@ class ActionExecutor {
       // LinkedIn's composer) receive the change through their normal input
       // pipeline.
       if (element.isContentEditable) {
-        const ownerDoc = element.ownerDocument || this.doc;
-        const ownerWin = ownerDoc.defaultView || this.win;
+        const ownerDoc = element.ownerDocument || document;
+        const ownerWin = ownerDoc.defaultView || window;
 
         // execCommand requires an active caret inside the contenteditable.
         // Establish one explicitly; focus() alone does not always place a
@@ -1078,7 +1076,7 @@ class ActionExecutor {
         // Quill and similar editors listen to beforeinput/input; firing a
         // final input event ensures any observer not triggered by
         // execCommand sees the change.
-        element.dispatchEvent(new this.win.Event('input', { bubbles: true, cancelable: true }));
+        element.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }));
 
         return { success: inserted !== false };
       }
@@ -1095,7 +1093,7 @@ class ActionExecutor {
 
       // Dispatch change event once at the end (fires on blur for real users,
       // but many forms also listen here to commit the field).
-      const changeEvent = new this.win.Event('change', { bubbles: true, cancelable: true });
+      const changeEvent = new Event('change', { bubbles: true, cancelable: true });
       element.dispatchEvent(changeEvent);
 
       return { success: true };
@@ -1129,22 +1127,22 @@ class ActionExecutor {
 
       // Scroll to position
       if (options.to === 'bottom') {
-        this.win.scrollTo(0, this.doc.body.scrollHeight);
+        window.scrollTo(0, document.body.scrollHeight);
         return { success: true };
       }
 
       if (options.to === 'top') {
-        this.win.scrollTo(0, 0);
+        window.scrollTo(0, 0);
         return { success: true };
       }
 
       if (options.direction) {
-        const { x, y } = options.framePoint || { x: this.win.innerWidth / 2, y: this.win.innerHeight / 2 };
+        const { x, y } = options.framePoint || { x: innerWidth / 2, y: innerHeight / 2 };
         const delta = (options.direction === 'up' ? -1 : 1) * (options.amount ?? 300);
-        const page = this.doc.scrollingElement;
+        const page = document.scrollingElement;
         let target = this.elementAtPoint(x, y);
         while (target && target !== page) {
-          const overflow = this.win.getComputedStyle(target).overflowY;
+          const overflow = getComputedStyle(target).overflowY;
           const canMove = delta < 0 ? target.scrollTop > 0 :
             target.scrollTop < target.scrollHeight - target.clientHeight;
           if (canMove && ['auto', 'scroll', 'overlay'].includes(overflow)) break;
@@ -1241,13 +1239,15 @@ class ActionExecutor {
   async queryAll(options) {
     try {
       const matches = this.findAllElements(options.frameLocal ? { ...options, limit: Infinity } : options);
-      const elements = options.frameLocal ? matches.slice(0, options.limit || 50) : matches;
+      // Leave text/attribute nodes out of the rows but retain their positions for XPath index replay.
+      const rows = matches.flatMap((el, index) => el.nodeType === Node.ELEMENT_NODE ? [{ el, index }] : []);
+      const elements = options.frameLocal ? rows.slice(0, options.limit || 50) : rows;
       const attributes = options.attributes || ['id', 'class', 'name', 'type', 'href', 'value'];
-      const qualify = options.frameLocal && this.win !== this.win.top;
+      const qualify = options.frameLocal && window !== window.top;
 
       let iframeScopedCount = 0;
 
-      const elementInfos = elements.map((el, index) => {
+      const elementInfos = elements.map(({ el, index }) => {
         const info = {
           index,
           tagName: el.tagName.toLowerCase(),
@@ -1285,8 +1285,9 @@ class ActionExecutor {
       return {
         success: true,
         count: elements.length,
-        total: options.frameLocal ? matches.length :
-          (options.selector ? this.doc.querySelectorAll(options.selector).length : elements.length),
+        total: options.frameLocal && !options.legacyTotal ? rows.length :
+          (options.selector ? document.querySelectorAll(options.selector).length : elements.length),
+        ...(options.frameLocal && { index_span: matches.length }),
         elements: elementInfos,
         iframe_scoped: iframeScopedCount
       };
@@ -1318,7 +1319,7 @@ class ActionExecutor {
         const classSelector = `${tag}.${classes.join('.')}`;
         // Only use if it's reasonably unique on the page
         try {
-          if (this.doc.querySelectorAll(classSelector).length <= 3) {
+          if (document.querySelectorAll(classSelector).length <= 3) {
             return classSelector;
           }
         } catch (e) { /* ignore invalid selectors */ }
@@ -1331,7 +1332,7 @@ class ActionExecutor {
       if (val && val.length < 60) {
         const attrSelector = `${tag}[${attr}="${val.replace(/"/g, '\\"')}"]`;
         try {
-          if (this.doc.querySelectorAll(attrSelector).length <= 3) {
+          if (document.querySelectorAll(attrSelector).length <= 3) {
             return attrSelector;
           }
         } catch (e) { /* ignore */ }
@@ -1412,7 +1413,7 @@ class ActionExecutor {
     if (!el || !el.getBoundingClientRect) return false;
     const rect = el.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return false;
-    const style = this.win.getComputedStyle(el);
+    const style = window.getComputedStyle(el);
     return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
   }
 
@@ -1442,7 +1443,7 @@ class ActionExecutor {
       const tagMatch = selector.match(/^([a-zA-Z][a-zA-Z0-9]*)/);
       if (tagMatch) {
         const tag = tagMatch[1].toLowerCase();
-        const byTag = Array.from(this.doc.querySelectorAll(tag))
+        const byTag = Array.from(document.querySelectorAll(tag))
           .filter(el => this.isElementVisible(el))
           .slice(0, 5);
         byTag.forEach(el => addSuggestion(el));
@@ -1454,7 +1455,7 @@ class ActionExecutor {
       if (idMatch) {
         const targetId = idMatch[1].toLowerCase();
         // Find elements whose ID contains the target or vice versa
-        const allWithId = Array.from(this.doc.querySelectorAll('[id]'))
+        const allWithId = Array.from(document.querySelectorAll('[id]'))
           .filter(el => {
             const elId = el.id.toLowerCase();
             return this.isElementVisible(el) && (
@@ -1473,7 +1474,7 @@ class ActionExecutor {
         const targetClasses = classMatches.map(c => c.slice(1).toLowerCase());
         // Find elements sharing at least one class
         for (const cls of targetClasses) {
-          const byClass = Array.from(this.doc.querySelectorAll(`.${cls}`))
+          const byClass = Array.from(document.querySelectorAll(`.${cls}`))
             .filter(el => this.isElementVisible(el))
             .slice(0, 3);
           byClass.forEach(el => addSuggestion(el));
@@ -1486,7 +1487,7 @@ class ActionExecutor {
       const textMatch = selector.match(/['""]([^'""\]]+)['""\]]/);
       if (textMatch && textMatch[1].length >= 2) {
         const targetText = textMatch[1].toLowerCase();
-        const interactive = Array.from(this.doc.querySelectorAll(
+        const interactive = Array.from(document.querySelectorAll(
           'button, a, input, [role="button"], [role="link"], [role="menuitem"]'
         )).filter(el => {
           if (!this.isElementVisible(el)) return false;

@@ -926,6 +926,9 @@ async function handleNativeHotkeyCommand(message) {
 const frameReads = new Set(['command.getStructure', 'command.queryAll', 'command.read', 'command.getSection']);
 const frameActions = new Set(['command.click', 'command.doubleclick', 'command.rightclick', 'command.drag',
   'command.type', 'command.scroll']);
+const missingReceiver = Symbol('missing receiver');
+const frameTimedOut = Symbol('frame timed out');
+const hiddenFrame = Symbol('hidden frame');
 const failure = error => ({ success: false, error });
 const pause = delay => new Promise(resolve => setTimeout(resolve, delay));
 
@@ -934,82 +937,62 @@ function sendToFrame(tabId, frameId, type, payload) {
 }
 
 function frameRouter(tabId, deadline) {
-  const parents = new Map();
-  let treeRequest;
-
-  function refreshTree() {
-    treeRequest = probe(0, 'frame.tree').then(tree => {
-      parents.clear();
-      function recordParents({ id, children }) {
-        for (const child of children) {
-          parents.set(child.id, id);
-          recordParents(child);
-        }
-      }
-      if (tree?.children) recordParents(tree);
-      return tree?.children ? tree : null;
-    });
-    return treeRequest;
-  }
-
-  async function send(frameId, type, payload, expiresAt = deadline) {
-    if (Date.now() >= expiresAt) return null;
+  // Leave time to relay a probe failure before the service's command timeout elapses.
+  const probeDeadline = deadline - 25;
+  async function send(frameId, type, payload) {
+    if (Date.now() >= deadline) return frameTimedOut;
     try {
-      return await sendToFrame(tabId, frameId, type, payload);
+      return (await sendToFrame(tabId, frameId, type, payload)) ?? missingReceiver;
     } catch (error) {
-      if (frameId === 0 || !error.message?.includes('Could not establish connection')) throw error;
-    }
-    await (treeRequest || refreshTree());
-    // A missing receiver can use a same-origin ancestor's DOM access. A timed-out action is never retried.
-    for (let parent = parents.get(frameId); parent !== undefined; parent = parents.get(parent)) {
-      if (Date.now() >= expiresAt) return null;
-      try {
-        const reply = await browser.tabs.sendMessage(tabId, { type, payload, fallbackFrameId: frameId }, { frameId: parent });
-        return reply?.unavailable_frame ? null : reply;
-      } catch (error) {
-        if (!error.message?.includes('Could not establish connection')) throw error;
+      if (/Could not establish connection|Receiving end does not exist|Invalid frame ID/i.test(error.message)) {
+        return missingReceiver;
       }
+      return failure(error.message);
     }
-    return null;
   }
 
   async function probe(frameId, type, payload) {
-    const expiresAt = frameId === 0 ? deadline : Math.min(deadline, Date.now() + 5000);
+    const expiresAt = frameId === 0 ? probeDeadline : Math.min(probeDeadline, Date.now() + 5000);
     let timer;
     try {
-      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(0, expiresAt - Date.now())); });
-      return await Promise.race([send(frameId, type, payload, expiresAt), timeout]) ?? null;
-    } catch (error) {
-      return null;
+      const timeout = new Promise(resolve => {
+        timer = setTimeout(() => resolve(frameTimedOut), Math.max(0, expiresAt - Date.now()));
+      });
+      return await Promise.race([send(frameId, type, payload), timeout]);
     } finally {
       clearTimeout(timer);
     }
   }
 
-  return { send, probe, refreshTree };
+  return { send, probe, probeDeadline };
 }
 
 async function renderedFrames(router) {
-  const tree = await router.refreshTree();
-  if (!tree) return null;
-  const frameIds = [];
-  async function visit({ id, children }) {
+  const tree = await router.probe(0, 'frame.tree');
+  if (!tree?.children) return null;
+  const frames = [];
+  function visit({ id, children }, visible) {
     if (id < 0) return;
-    frameIds.push(id);
+    frames.push({ id, visible });
     if (!children.length) return;
-    const hidden = await router.probe(id, 'frame.hiddenChildren');
-    const visible = children.filter(child => !Array.isArray(hidden) || !hidden.includes(child.id));
-    await Promise.all(visible.map(visit));
+    const hidden = visible.then(show => show && router.probe(id, 'frame.hiddenChildren'));
+    for (const child of children) {
+      visit(child, hidden.then(result => result !== false && (!Array.isArray(result) || !result.includes(child.id))));
+    }
   }
-  await visit(tree);
-  return frameIds.sort((a, b) => a - b);
+  visit(tree, Promise.resolve(true));
+  return frames.sort((a, b) => a.id - b.id);
+}
+
+async function probeVisible(router, frame, type, payload) {
+  return await frame.visible ? router.probe(frame.id, type, payload) : hiddenFrame;
 }
 
 async function locatePoint(router, point) {
   let frameId = 0;
   while (frameId >= 0) {
     const hit = await router.probe(frameId, 'frame.hitTest', point);
-    if (!hit) break;
+    if (hit === missingReceiver || hit === frameTimedOut) break;
     if (hit.success === false) return { ...hit, ...frameReadMetadata([hit]) };
     if (hit.frameId === undefined) return { frameId, point: hit.point };
     ({ frameId, point } = hit);
@@ -1043,7 +1026,7 @@ function qualifyLocators(result, frameId) {
 
 function frameReadMetadata(replies, listingFailed = false) {
   const sensitive = replies.filter(reply => reply?.skipped_reason === 'sensitive').length;
-  const skipped = replies.filter(reply => reply === null).length + sensitive;
+  const skipped = replies.filter(reply => reply === missingReceiver || reply === frameTimedOut).length + sensitive;
   return {
     ...(skipped && { skipped_frames: skipped }),
     ...(sensitive && { skipped_frame_reasons: { sensitive } }),
@@ -1052,10 +1035,12 @@ function frameReadMetadata(replies, listingFailed = false) {
 }
 
 async function collectFrameReads(router, type, payload, listed, locator) {
-  const frameIds = listed ?? [0];
-  const replies = await Promise.all(frameIds.map(id => router.probe(id, type, payload)));
-  const frames = replies.flatMap((reply, i) => reply && reply.success !== false ? [[frameIds[i], reply]] : []);
-  let combined = replies.find(Boolean) || failure(locator ? 'The locator frame is gone. Read the page again.' :
+  const framesToRead = listed ?? [{ id: 0, visible: true }];
+  const options = { ...payload, legacyTotal: framesToRead.length === 1 && framesToRead[0].id === 0 };
+  const replies = await Promise.all(framesToRead.map(frame => probeVisible(router, frame, type, options)));
+  const frames = replies.flatMap((reply, i) => typeof reply !== 'symbol' && reply.success !== false ?
+    [[framesToRead[i].id, reply]] : []);
+  let combined = replies.find(reply => typeof reply !== 'symbol') || failure(locator ? 'The locator frame is gone. Read the page again.' :
     'No document was available to read');
   if (frames.length && type === 'command.getStructure') {
     combined = { landmarks: [], headings: [], actions: [], repeated_regions: [], counts: {}, scroll_pages: 1 };
@@ -1068,11 +1053,12 @@ async function collectFrameReads(router, type, payload, listed, locator) {
   } else if (frames.length) {
     const elements = [];
     let total = 0;
+    let indexOffset = 0;
     let iframeScoped = 0;
     const kind = payload.selector ? 'selector' : 'xpath';
     for (const [id, reply] of frames) {
       for (const row of reply.elements.slice(0, (payload.limit || 50) - elements.length)) {
-        const element = { ...row, index: total + row.index };
+        const element = { ...row, index: indexOffset + row.index };
         if (id) {
           const exact = frameLocator(id, kind, payload[kind], row.index);
           element.selector = row.selector ? frameLocator(id, 'selector', row.selector) : exact;
@@ -1083,39 +1069,65 @@ async function collectFrameReads(router, type, payload, listed, locator) {
         elements.push(element);
       }
       total += reply.total;
+      indexOffset += reply.index_span;
     }
     combined = { success: true, count: elements.length, elements, total, iframe_scoped: iframeScoped };
   }
   return { ...combined, ...frameReadMetadata(replies, listed === null) };
 }
 
+async function probeSelectorRound(router, options, locator) {
+  const topProbe = locator ? null : router.probe(0, 'frame.match', options);
+  const listed = locator ? [{ id: locator.frameId, visible: true }] : await renderedFrames(router);
+  const frames = listed ?? [{ id: 0, visible: true }];
+  const settled = [];
+  const probes = frames.map(frame => {
+    const probe = frame.id === 0 && topProbe ? topProbe : probeVisible(router, frame, 'frame.match', options);
+    return probe.then(reply => {
+      settled.push(reply);
+      return reply;
+    });
+  });
+  const metadata = () => frameReadMetadata(settled, listed === null);
+  let index = options.index ?? 0;
+  let timedOutAhead = false;
+  for (let i = 0; i < probes.length; i++) {
+    const reply = await probes[i];
+    if (reply === frameTimedOut) timedOutAhead = true;
+    if (reply === missingReceiver && locator) {
+      return { error: 'The locator frame is gone. Read the page again.', metadata: metadata() };
+    }
+    if (reply.skipped_reason === 'sensitive' && !locator) continue;
+    if (reply.success === false) return { error: reply.error, metadata: metadata() };
+    if (typeof reply === 'symbol') continue;
+    if (index >= 0 && index < reply.count) {
+      return { frameId: frames[i].id, index, ready: reply.ready?.[index] ?? true, timedOutAhead,
+        metadata: metadata() };
+    }
+    index -= reply.count;
+  }
+  return { timedOutAhead, listingFailed: listed === null, metadata: metadata() };
+}
+
 async function locateSelector(router, type, payload, locator) {
-  const waitForElement = type !== 'command.getSection' && !(type === 'command.read' && payload.property === 'html');
-  const deadline = Date.now() + (waitForElement ? 3000 : 0);
+  // Drag, selector scrolling, and section capture previously used a single lookup.
+  const waitForGeometry = !['command.drag', 'command.scroll', 'command.getSection'].includes(type);
+  const deadline = Math.min(router.probeDeadline, Date.now() + (waitForGeometry ? 3000 : 0));
   do {
-    const listed = locator ? [locator.frameId] : await renderedFrames(router);
-    const frames = listed ?? [0];
-    const counts = await Promise.all(frames.map(id => router.probe(id, 'frame.match', payload)));
-    const metadata = frameReadMetadata(counts, listed === null);
-    const invalid = counts.find(result => result?.invalid_selector);
-    if (invalid) return { error: invalid.error, metadata };
-    const unanswered = counts.findIndex(count => typeof count !== 'number');
-    if (locator && unanswered !== -1) {
-      return { error: counts[unanswered]?.error || 'The locator frame is gone. Read the page again.', metadata };
+    const result = await probeSelectorRound(router, { ...payload, waitForGeometry }, locator);
+    if (result.error) return result;
+    const remaining = deadline - Date.now();
+    const wouldGuess = frameActions.has(type) && (result.timedOutAhead || result.listingFailed);
+    if (result.frameId !== undefined && result.ready && !wouldGuess) return result;
+    if (remaining <= 0) {
+      if (wouldGuess || (locator && result.timedOutAhead)) {
+        const error = result.listingFailed ? 'Frames could not be listed. Read the page again.' :
+          'A frame did not answer in time. Read the page again.';
+        return { error, metadata: result.metadata };
+      }
+      return result;
     }
-    if (frameActions.has(type) && (unanswered !== -1 || listed === null)) {
-      const error = listed === null ? 'Frames could not be listed. Read the page again.' :
-        'A frame did not answer. Read the page again.';
-      return { error, metadata };
-    }
-    let index = payload.index ?? 0;
-    for (let i = 0; i < frames.length; i++) {
-      const count = typeof counts[i] === 'number' ? counts[i] : 0;
-      if (index >= 0 && index < count) return { frameId: frames[i], index, metadata };
-      index -= count;
-    }
-    if (Date.now() >= deadline) return { metadata };
-    await pause(100);
+    await pause(Math.min(100, remaining));
   } while (true);
 }
 
@@ -1133,8 +1145,8 @@ async function runFrameCommand(router, type, payload) {
     if (validated?.success === false) return failure(validated.error);
   }
   if (type === 'command.getStructure' || type === 'command.queryAll') {
-    const ids = locator ? [locator.frameId] : await renderedFrames(router);
-    return collectFrameReads(router, type, payload, ids, locator);
+    const frames = locator ? [{ id: locator.frameId, visible: true }] : await renderedFrames(router);
+    return collectFrameReads(router, type, payload, frames, locator);
   }
 
   let frameId = locator?.frameId ?? 0;
@@ -1146,6 +1158,8 @@ async function runFrameCommand(router, type, payload) {
     if (target.frameId !== undefined) {
       frameId = target.frameId;
       payload.index = target.index;
+    } else if (type === 'command.drag') {
+      return { ...failure(`Source element not found: ${payload.selector || payload.xpath}`), ...metadata };
     }
   } else if (!locator && (type === 'command.scroll' || (payload.x != null && payload.y != null))) {
     const target = await locatePoint(router, { x: payload.x, y: payload.y });
@@ -1172,20 +1186,19 @@ async function runFrameCommand(router, type, payload) {
 
   if (frameReads.has(type)) {
     const result = await router.probe(frameId, type, payload);
-    if (!result && locator) return { ...failure('The locator frame is gone. Read the page again.'), ...frameReadMetadata([result]) };
-    const reply = qualifyLocators(result || failure('The document is unavailable'), frameId);
+    const unavailable = result === missingReceiver || result === frameTimedOut;
+    const error = unavailable && locator && result === missingReceiver ?
+      'The locator frame is gone. Read the page again.' : 'The document is unavailable';
+    const reply = qualifyLocators(unavailable ? failure(error) : result, frameId);
     if (frameId && type === 'command.getSection' && reply.selector) {
       reply.selector = frameLocator(frameId, payload.xpath ? 'xpath' : 'selector', reply.selector, payload.index);
     }
     return { ...reply, ...metadata, ...frameReadMetadata([result]) };
   }
-  try {
-    const result = await router.send(frameId, type, payload);
-    if (result) return { ...result, ...frameReadMetadata([result]) };
-  } catch (error) {
-    console.warn('[Co-Browser] Could not reach the action frame:', error.message);
-  }
-  return failure(locator ? 'The locator frame is gone. Read the page again.' : 'The action frame is unavailable');
+  const result = await router.send(frameId, type, payload);
+  const reply = typeof result === 'symbol' ? failure(locator ? 'The locator frame is gone. Read the page again.' :
+    'The action frame is unavailable') : result;
+  return { ...reply, ...metadata, ...frameReadMetadata([result]) };
 }
 
 // Resolve claims first, retry after navigation, then send exactly one socket result.

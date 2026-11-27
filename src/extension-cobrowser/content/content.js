@@ -158,28 +158,30 @@ function makeDraggable(element, key) {
  */
 async function handleMessage(message, sender, sendResponse) {
   console.log('[Co-Browser Content] Received:', message.type);
+  actionExecutor ??= new ActionExecutor();
+  stateCapturer ??= new StateCapturer();
+
   try {
-    const frame = message.fallbackFrameId === undefined ? window : findSameOriginFrame(window, message.fallbackFrameId);
-    if (!frame) return { unavailable_frame: true };
-    const doc = frame.document;
-    const executor = frame === window ? (actionExecutor ??= new ActionExecutor()) : new ActionExecutor(doc);
-    const capturer = frame === window ? (stateCapturer ??= new StateCapturer()) : new StateCapturer(doc);
-    const inTopDocument = frame === window.top;
-    if (!inTopDocument && capturer.isSensitiveURL(frame.location.href)) {
+    if (!isTopDocument && stateCapturer.isSensitiveURL(window.location.href)) {
       return { success: false, error: 'Sensitive frame was skipped', skipped_reason: 'sensitive' };
     }
     switch (message.type) {
       case 'frame.tree':
-        return describeFrameTree(frame);
+        return describeFrameTree(window);
       case 'frame.hiddenChildren':
-        return hiddenChildFrames(doc);
+        return hiddenChildFrames();
       case 'frame.hitTest':
-        return hitTestFrame(message.payload, executor);
+        return hitTestFrame(message.payload);
       case 'frame.validateSelector':
-        doc.createDocumentFragment().querySelector(message.payload.selector);
+        document.createDocumentFragment().querySelector(message.payload.selector);
         return { success: true };
-      case 'frame.match':
-        return executor.findAllElements({ ...message.payload, frameLocal: true, limit: Infinity }).length;
+      case 'frame.match': {
+        const { index = 0, waitForGeometry, ...target } = message.payload;
+        const matches = actionExecutor.findAllElements({ ...target, frameLocal: true, matchLookup: true,
+          limit: Math.max(1, Number(index) + 1) });
+        return { count: matches.length,
+          ready: waitForGeometry ? matches.map(element => actionExecutor.hasValidGeometry(element)) : null };
+      }
       // Connection events
       case 'connection.established':
         updateModeIndicator('CLAUDE');
@@ -208,41 +210,41 @@ async function handleMessage(message, sender, sendResponse) {
         const action = message.type.slice('command.'.length);
         const labels = { click: 'Clicking', doubleclick: 'Double-clicking', rightclick: 'Right-clicking',
           drag: 'Dragging', type: 'Typing', scroll: 'Scrolling' };
-        if (inTopDocument) showActionOverlay(`${labels[action]}...`);
+        if (isTopDocument) showActionOverlay(`${labels[action]}...`);
         try {
-          return await executor.execute(action, message.payload);
+          return await actionExecutor.execute(action, message.payload);
         } finally {
-          if (inTopDocument) hideActionOverlay();
+          if (isTopDocument) hideActionOverlay();
         }
       }
 
       case 'command.read':
-        return await executor.read(message.payload);
+        return await actionExecutor.read(message.payload);
 
       case 'command.queryAll':
-        return await executor.queryAll(message.payload);
+        return await actionExecutor.queryAll(message.payload);
 
       case 'command.screenshot':
         // Screenshot is handled by background script
         return { success: true };
 
       case 'command.getIdentity':
-        return capturer.captureIdentity();
+        return stateCapturer.captureIdentity();
 
       case 'command.getStructure':
-        return capturer.captureStructure();
+        return stateCapturer.captureStructure();
 
       case 'command.getSection':
-        return capturer.captureSection(message.payload, executor.findElement(message.payload));
+        return stateCapturer.captureSection(message.payload, actionExecutor.findElement(message.payload));
 
       case 'command.getState':
-        return capturer.captureState(message.payload || {});
+        return stateCapturer.captureState(message.payload || {});
 
       case 'command.getScreenCoordinates':
         if ([message.payload.selector, message.payload.xpath].some(value => /^@frame\[\d+,(selector|xpath)(,\d+)?\]:/.test(value))) {
           return { success: false, error: 'Native tools cannot target elements inside frames' };
         }
-        return await executor.getElementScreenCoordinates(message.payload);
+        return await actionExecutor.getElementScreenCoordinates(message.payload);
 
       // Handoff UI
       case 'handoff.show':
@@ -266,23 +268,8 @@ async function handleMessage(message, sender, sendResponse) {
     }
   } catch (error) {
     console.error('[Co-Browser Content] Error handling message:', error);
-    return { success: false, error: error.message, ...(error.name === 'SyntaxError' && { invalid_selector: true }) };
+    return { success: false, error: error.message };
   }
-}
-
-function findSameOriginFrame(frame, frameId) {
-  for (let index = 0; index < frame.length; index++) {
-    const child = frame[index];
-    try {
-      if (!child.document) continue;
-      if (browser.runtime.getFrameId(child) === frameId) return child;
-      const nested = findSameOriginFrame(child, frameId);
-      if (nested) return nested;
-    } catch (error) {
-      if (error.name !== 'SecurityError') throw error;
-    }
-  }
-  return null;
 }
 
 function describeFrameTree(frame) {
@@ -299,23 +286,21 @@ function hiddenChildFrames(root = document) {
     if (element.shadowRoot) hidden.push(...hiddenChildFrames(element.shadowRoot));
     if (!element.matches('iframe, frame')) continue;
     const { width, height } = element.getBoundingClientRect();
-    if (width <= 1 || height <= 1 || element.ownerDocument.defaultView.getComputedStyle(element).visibility !== 'visible') {
+    if (width <= 1 || height <= 1 || getComputedStyle(element).visibility !== 'visible') {
       hidden.push(browser.runtime.getFrameId(element));
     }
   }
   return hidden;
 }
 
-function hitTestFrame({ x, y }, executor) {
-  x ??= executor.win.innerWidth / 2;
-  y ??= executor.win.innerHeight / 2;
+function hitTestFrame({ x = innerWidth / 2, y = innerHeight / 2 }) {
   const point = { x, y };
-  const element = executor.elementAtPoint(x, y);
+  const element = actionExecutor.elementAtPoint(x, y);
   if (!element) return { success: false, error: 'No element at the viewport point' };
   if (!element.matches('iframe, frame')) return { point };
 
   const rect = element.getBoundingClientRect();
-  const style = executor.win.getComputedStyle(element);
+  const style = getComputedStyle(element);
   const offsetX = element.clientLeft + parseFloat(style.paddingLeft);
   const offsetY = element.clientTop + parseFloat(style.paddingTop);
   const childX = (x - rect.left) * element.offsetWidth / rect.width - offsetX;

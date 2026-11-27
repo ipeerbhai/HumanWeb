@@ -103,10 +103,9 @@
 
     verifyXPath(xpath, expectedElement) {
       try {
-        const doc = expectedElement.ownerDocument;
-        const result = doc.evaluate(
+        const result = document.evaluate(
           xpath,
-          doc,
+          document,
           null,
           XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,
           null
@@ -119,10 +118,9 @@
 
     getMatchMetadata(xpath, expectedElement) {
       try {
-        const doc = expectedElement.ownerDocument;
-        const result = doc.evaluate(
+        const result = document.evaluate(
           xpath,
-          doc,
+          document,
           null,
           XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,
           null
@@ -166,7 +164,7 @@
       const maxDepth = options.maxDepth || 8;
 
       for (let depth = 0; depth < maxDepth; depth++) {
-        if (!current || current === element.ownerDocument.documentElement) break;
+        if (!current || current === document.documentElement) break;
 
         const tag = (current.tagName || '').toLowerCase();
         const isSvg = current.namespaceURI === 'http://www.w3.org/2000/svg';
