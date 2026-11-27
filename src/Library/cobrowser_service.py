@@ -314,15 +314,14 @@ async def handle_native_hotkey(keys: List[str]) -> Dict[str, Any]:
         return error
 
     try:
-        key_combo = '+'.join(keys)
-        if sys.platform == "linux":
-            command = ["xdotool", "key", "--", key_combo]
-        else:
+        command = ["xdotool"]
+        if sys.platform != "linux":
             window_id = get_firefox_window_id()
             if window_id is None:
                 return {"success": False, "error": "Could not find Firefox window"}
-            command = ['bash', '-c', f'xdotool windowactivate --sync {window_id} && sleep 0.3 && xdotool key {key_combo}']
-        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            command.extend(["windowactivate", "--sync", str(window_id), "sleep", "0.3"])
+        command.extend(["key", "--", "+".join(keys)])
+        result = subprocess.run(command, capture_output=True, text=True, timeout=10, check=False)
 
         if result.returncode != 0:
             return {"success": False, "error": f"xdotool failed: {result.stderr}"}
