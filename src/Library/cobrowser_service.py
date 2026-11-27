@@ -18,11 +18,13 @@ Run with:
 
 import asyncio
 import json
+import os
 import random
 import secrets
+import sys
 import time
 import uuid
-from typing import Dict, List, Optional, Any, Union
+from typing import Dict, List, Optional, Any, Literal, NotRequired, TypedDict, Union
 from enum import Enum
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
@@ -182,6 +184,20 @@ def check_native_permission() -> Dict[str, Any] | None:
     return None
 
 
+class NativeFailure(TypedDict):
+    success: Literal[False]
+    error: str
+
+
+def _native_target_error() -> NativeFailure | None:
+    if sys.platform == "linux" and (os.environ.get("WAYLAND_DISPLAY") or not focus_firefox_window()):
+        return {
+            "success": False,
+            "error": "Could not confirm the Firefox window as the input target. No input was sent.",
+        }
+    return None
+
+
 # ============================================
 # Native Automation Functions
 # ============================================
@@ -198,7 +214,7 @@ async def handle_native_permission(allowed: bool) -> Dict[str, Any]:
 
 async def handle_native_move(screen_x: float, screen_y: float) -> Dict[str, Any]:
     """Move mouse to screen coordinates (no click)."""
-    error = check_native_permission()
+    error = check_native_permission() or _native_target_error()
     if error:
         return error
 
@@ -211,7 +227,7 @@ async def handle_native_move(screen_x: float, screen_y: float) -> Dict[str, Any]
 
 async def handle_native_click(screen_x: float, screen_y: float) -> Dict[str, Any]:
     """Perform a native mouse click at screen coordinates."""
-    error = check_native_permission()
+    error = check_native_permission() or _native_target_error()
     if error:
         return error
 
@@ -265,20 +281,24 @@ def focus_firefox_window() -> bool:
             return False
 
         time.sleep(0.2)  # Brief pause for focus to settle
-        return True
-    except Exception:
+        if sys.platform != "linux":
+            return True
+        active = subprocess.run(
+            ["xdotool", "getactivewindow"], capture_output=True, text=True, timeout=5, check=False
+        )
+        return active.returncode == 0 and active.stdout.strip() == str(window_id)
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
 async def handle_native_type(text: str) -> Dict[str, Any]:
     """Type text using native keyboard. Focuses Firefox window first."""
-    error = check_native_permission()
+    error = check_native_permission() or _native_target_error()
     if error:
         return error
 
     try:
-        # Focus Firefox window first
-        if not focus_firefox_window():
+        if sys.platform != "linux" and not focus_firefox_window():
             return {"success": False, "error": "Could not focus Firefox window"}
 
         pyautogui.write(text, interval=0.02)
@@ -289,25 +309,20 @@ async def handle_native_type(text: str) -> Dict[str, Any]:
 
 async def handle_native_hotkey(keys: List[str]) -> Dict[str, Any]:
     """Press a keyboard hotkey combination. Uses xdotool for reliable window focus and key sending."""
-    error = check_native_permission()
+    error = check_native_permission() or _native_target_error()
     if error:
         return error
 
     try:
-        # Get Firefox window ID
-        window_id = get_firefox_window_id()
-        if window_id is None:
-            return {"success": False, "error": "Could not find Firefox window"}
-
-        # Use xdotool for both activation and key sending
-        # This is more reliable than pyautogui from background processes
         key_combo = '+'.join(keys)
-
-        # Activate window and send key in one command chain
-        result = subprocess.run(
-            ['bash', '-c', f'xdotool windowactivate --sync {window_id} && sleep 0.3 && xdotool key {key_combo}'],
-            capture_output=True, text=True, timeout=10
-        )
+        if sys.platform == "linux":
+            command = ["xdotool", "key", "--", key_combo]
+        else:
+            window_id = get_firefox_window_id()
+            if window_id is None:
+                return {"success": False, "error": "Could not find Firefox window"}
+            command = ['bash', '-c', f'xdotool windowactivate --sync {window_id} && sleep 0.3 && xdotool key {key_combo}']
+        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
 
         if result.returncode != 0:
             return {"success": False, "error": f"xdotool failed: {result.stderr}"}
@@ -323,7 +338,7 @@ async def handle_native_scroll(clicks: int) -> Dict[str, Any]:
     Args:
         clicks: Number of scroll clicks. Positive = up, negative = down.
     """
-    error = check_native_permission()
+    error = check_native_permission() or _native_target_error()
     if error:
         return error
 
@@ -991,6 +1006,25 @@ async def send_command(session_id: str, command: Dict[str, Any]):
     }
 
 
+_NATIVE_COMMANDS = frozenset({
+    "command.nativeClick", "command.nativeMove", "command.nativeType",
+    "command.nativeHotkey", "command.nativeScroll",
+})
+
+
+class NativeCommandResponse(TypedDict):
+    success: bool
+    result: dict[str, Any]  # Each native operation reports its own result details.
+    error: NotRequired[str]
+
+
+def _native_response(result: dict[str, Any]) -> NativeCommandResponse:
+    response: NativeCommandResponse = {"success": result.get("success", False), "result": result}
+    if not response["success"] and "error" in result:
+        response["error"] = result["error"]
+    return response
+
+
 @app.post("/v1/cobrowser/command/{session_id}/sync")
 async def send_command_sync(session_id: str, command: Dict[str, Any]):
     """Send a command and wait for the response."""
@@ -1031,6 +1065,8 @@ async def send_command_sync(session_id: str, command: Dict[str, Any]):
                 return coords_result
 
             result_data = coords_result.get("result", {})
+            if result_data.get("success") is False:
+                return _native_response(result_data)
             screen_x = result_data.get("screenX")
             screen_y = result_data.get("screenY")
             debug_info = result_data.get("debug")
@@ -1046,8 +1082,7 @@ async def send_command_sync(session_id: str, command: Dict[str, Any]):
         # Execute the native click
         click_result = await handle_native_click(screen_x, screen_y)
         return {
-            "success": click_result.get("success", False),
-            "result": click_result,
+            **_native_response(click_result),
             "corrected_coords": {"x": screen_x, "y": screen_y}
         }
 
@@ -1066,6 +1101,8 @@ async def send_command_sync(session_id: str, command: Dict[str, Any]):
                 return coords_result
 
             result_data = coords_result.get("result", {})
+            if result_data.get("success") is False:
+                return _native_response(result_data)
             screen_x = result_data.get("screenX")
             screen_y = result_data.get("screenY")
             debug_info = result_data.get("debug")
@@ -1086,8 +1123,7 @@ async def send_command_sync(session_id: str, command: Dict[str, Any]):
         # Execute the native move (no click)
         move_result = await handle_native_move(screen_x, screen_y)
         return {
-            "success": move_result.get("success", False),
-            "result": move_result,
+            **_native_response(move_result),
             "corrected_coords": {"x": screen_x, "y": screen_y},
             "debug_info": debug_info
         }
@@ -1095,17 +1131,17 @@ async def send_command_sync(session_id: str, command: Dict[str, Any]):
     elif command_type == "command.nativeType":
         text = payload.get("text", "")
         type_result = await handle_native_type(text)
-        return {"success": type_result.get("success", False), "result": type_result}
+        return _native_response(type_result)
 
     elif command_type == "command.nativeHotkey":
         keys = payload.get("keys", [])
         hotkey_result = await handle_native_hotkey(keys)
-        return {"success": hotkey_result.get("success", False), "result": hotkey_result}
+        return _native_response(hotkey_result)
 
     elif command_type == "command.nativeScroll":
         clicks = payload.get("clicks", -3)  # Default scroll down
         scroll_result = await handle_native_scroll(clicks)
-        return {"success": scroll_result.get("success", False), "result": scroll_result}
+        return _native_response(scroll_result)
 
     # Standard command - send via WebSocket and wait for response
     result = await service.send_command_and_wait(
@@ -1292,10 +1328,14 @@ async def handle_mcp_tools_call(
             timeout = 30.0
         timeout = min(max(1.0, timeout), 120.0)
 
-        # Execute command directly via the service (no HTTP hop!)
-        result = await service.send_command_and_wait(
-            cobrowser_session_id, command_type, payload, timeout=timeout
-        )
+        if command_type in _NATIVE_COMMANDS:
+            result = await send_command_sync(
+                cobrowser_session_id, {"type": command_type, "payload": payload, "timeout": timeout}
+            )
+        else:
+            result = await service.send_command_and_wait(
+                cobrowser_session_id, command_type, payload, timeout=timeout
+            )
 
         # Post-navigation delay for JS hydration (e.g. Yahoo Finance real-time prices)
         if name == "cobrowser_navigate":

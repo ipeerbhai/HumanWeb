@@ -19,6 +19,7 @@ from typing import Any
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import (
+    CallToolResult,
     Tool,
     TextContent,
 )
@@ -141,7 +142,7 @@ def _format_action_error(data: dict) -> str:
     return "\n".join(lines)
 
 
-def format_result(result: dict, success_msg: str) -> list[TextContent]:
+def format_result(result: dict, success_msg: str) -> list[TextContent] | CallToolResult:
     """Format a command result into a text response.
 
     Handles two levels of success:
@@ -155,7 +156,7 @@ def format_result(result: dict, success_msg: str) -> list[TextContent]:
 
         # Check if the action itself failed (inner failure from the extension)
         if isinstance(data, dict) and not data.get("success", True):
-            return [TextContent(type="text", text=_format_action_error(data))]
+            return CallToolResult(content=[TextContent(type="text", text=_format_action_error(data))], isError=True)
 
         # Action succeeded — include result data if it has meaningful content beyond {success: true}
         if data and set(data.keys()) - {"success", "message_type"}:
@@ -163,11 +164,14 @@ def format_result(result: dict, success_msg: str) -> list[TextContent]:
         return [TextContent(type="text", text=success_msg)]
     else:
         # Service-level failure (no connection, timeout, etc.)
-        return [TextContent(type="text", text=f"Error: {result.get('error', 'Unknown error')}")]
+        return CallToolResult(
+            content=[TextContent(type="text", text=f"Error: {result.get('error', 'Unknown error')}")],
+            isError=True,
+        )
 
 
 @server.call_tool()
-async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
+async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] | CallToolResult:
     """Execute a browser automation tool."""
 
     # Extract optional tab routing params common to all action tools
