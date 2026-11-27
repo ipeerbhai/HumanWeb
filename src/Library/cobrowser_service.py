@@ -190,7 +190,7 @@ class NativeFailure(TypedDict):
 
 
 def _native_target_error() -> NativeFailure | None:
-    if sys.platform == "linux" and (os.environ.get("WAYLAND_DISPLAY") or not focus_firefox_window()):
+    if sys.platform == "linux" and not focus_firefox_window():
         return {
             "success": False,
             "error": "Could not confirm the Firefox window as the input target. No input was sent.",
@@ -287,7 +287,7 @@ def focus_firefox_window() -> bool:
             ["xdotool", "getactivewindow"], capture_output=True, text=True, timeout=5, check=False
         )
         return active.returncode == 0 and active.stdout.strip() == str(window_id)
-    except (OSError, subprocess.TimeoutExpired):
+    except Exception:
         return False
 
 
@@ -1056,6 +1056,10 @@ async def send_command_sync(session_id: str, command: Dict[str, Any]):
         debug_info = None
 
         if screen_x is None or screen_y is None:
+            error = check_native_permission() or _native_target_error()
+            if error:
+                return _native_response(error)
+
             # Get screen coordinates from the extension via selector/xpath
             coords_result = await service.send_command_and_wait(
                 session_id, "command.getScreenCoordinates", payload, timeout
@@ -1092,6 +1096,10 @@ async def send_command_sync(session_id: str, command: Dict[str, Any]):
         debug_info = None
 
         if screen_x is None or screen_y is None:
+            error = check_native_permission() or _native_target_error()
+            if error:
+                return _native_response(error)
+
             # Get screen coordinates from the extension via selector/xpath
             coords_result = await service.send_command_and_wait(
                 session_id, "command.getScreenCoordinates", payload, timeout
