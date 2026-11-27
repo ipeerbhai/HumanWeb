@@ -902,6 +902,7 @@ class CoBrowserService:
             payload=payload
         )
         message_id = message["id"]
+        message["timeout_ms"] = timeout * 1000
 
         websocket = self.active_sessions.get(session_id)
         if not websocket:
@@ -1051,6 +1052,12 @@ async def send_command_sync(session_id: str, command: Dict[str, Any]):
 
     # Handle native automation commands directly in Python
     # These require getting screen coords from extension, then executing pyautogui
+    if command_type in ("command.nativeClick", "command.nativeMove") and any(
+        isinstance(value, str) and re.match(r"^@frame\[\d+,(?:selector|xpath)(?:,\d+)?\]:", value)
+        for value in (payload.get("selector"), payload.get("xpath"))
+    ):
+        return _native_response({"success": False, "error": "Native tools cannot target elements inside frames"})
+
     if command_type == "command.nativeClick":
         # Check if direct x,y coordinates provided (for testing)
         screen_x = payload.get("x")

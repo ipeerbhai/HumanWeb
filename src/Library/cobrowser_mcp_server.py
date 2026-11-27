@@ -116,7 +116,13 @@ async def list_tools() -> list[Tool]:
 
 def _skipped_frames_note(data: dict) -> str:
     count = data.get("skipped_frames", 0)
-    return f"\n\nFrames skipped: {count}" if count else ""
+    reasons = data.get("skipped_frame_reasons", {})
+    skipped = f"Frames skipped: {count}" if count else ""
+    if reasons:
+        summary = ", ".join(f"{number} {reason}" for reason, number in reasons.items())
+        skipped += f" ({summary})"
+    lines = [line for line in (skipped, data.get("frame_listing_error")) if line]
+    return "\n\n" + "\n".join(lines) if lines else ""
 
 
 def _format_action_error(data: dict) -> str:

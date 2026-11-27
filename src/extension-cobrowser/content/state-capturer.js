@@ -6,7 +6,10 @@
  */
 
 class StateCapturer {
-  constructor() {
+  constructor(doc = document) {
+    this.doc = doc;
+    this.win = doc.defaultView;
+
     // Banking and payment URL patterns
     this.sensitiveUrlPatterns = [
       // Banks
@@ -46,16 +49,16 @@ class StateCapturer {
    */
   getMetadata() {
     return {
-      title: document.title,
-      url: window.location.href,
-      readyState: document.readyState,
+      title: this.doc.title,
+      url: this.win.location.href,
+      readyState: this.doc.readyState,
       viewport: {
-        width: window.innerWidth,
-        height: window.innerHeight
+        width: this.win.innerWidth,
+        height: this.win.innerHeight
       },
       scroll: {
-        x: window.scrollX,
-        y: window.scrollY
+        x: this.win.scrollX,
+        y: this.win.scrollY
       },
       timestamp: Date.now()
     };
@@ -70,7 +73,7 @@ class StateCapturer {
     const maxLength = options.maxLength || 100000;
 
     // Clone the document body
-    const clone = document.body.cloneNode(true);
+    const clone = this.doc.body.cloneNode(true);
 
     // Remove script tags
     clone.querySelectorAll('script').forEach(el => el.remove());
@@ -128,7 +131,7 @@ class StateCapturer {
     let path = [];
     let current = element;
 
-    while (current && current !== document.body) {
+    while (current && current !== this.doc.body) {
       let selector = current.tagName.toLowerCase();
 
       if (current.id) {
@@ -173,9 +176,9 @@ class StateCapturer {
     }
 
     // Check computed style if available
-    if (typeof window !== 'undefined' && window.getComputedStyle) {
+    if (typeof this.win !== 'undefined' && this.win.getComputedStyle) {
       try {
-        const style = window.getComputedStyle(element);
+        const style = this.win.getComputedStyle(element);
         if (style.display === 'none' || style.visibility === 'hidden') {
           return false;
         }
@@ -204,7 +207,7 @@ class StateCapturer {
     };
 
     // Buttons
-    document.querySelectorAll('button, input[type="button"], input[type="submit"]').forEach(el => {
+    this.doc.querySelectorAll('button, input[type="button"], input[type="submit"]').forEach(el => {
       if (this.isVisible(el)) {
         result.buttons.push({
           id: el.id || null,
@@ -216,7 +219,7 @@ class StateCapturer {
     });
 
     // Links
-    document.querySelectorAll('a[href]').forEach(el => {
+    this.doc.querySelectorAll('a[href]').forEach(el => {
       if (this.isVisible(el)) {
         result.links.push({
           id: el.id || null,
@@ -228,7 +231,7 @@ class StateCapturer {
     });
 
     // Text inputs and textareas
-    document.querySelectorAll('input[type="text"], input[type="email"], input[type="search"], input[type="tel"], input[type="url"], input[type="number"], textarea').forEach(el => {
+    this.doc.querySelectorAll('input[type="text"], input[type="email"], input[type="search"], input[type="tel"], input[type="url"], input[type="number"], textarea').forEach(el => {
       if (this.isVisible(el)) {
         result.inputs.push({
           id: el.id || null,
@@ -241,7 +244,7 @@ class StateCapturer {
     });
 
     // Selects
-    document.querySelectorAll('select').forEach(el => {
+    this.doc.querySelectorAll('select').forEach(el => {
       if (this.isVisible(el)) {
         const options = Array.from(el.options).map(opt => ({
           value: opt.value,
@@ -257,7 +260,7 @@ class StateCapturer {
     });
 
     // Checkboxes
-    document.querySelectorAll('input[type="checkbox"]').forEach(el => {
+    this.doc.querySelectorAll('input[type="checkbox"]').forEach(el => {
       if (this.isVisible(el)) {
         result.checkboxes.push({
           id: el.id || null,
@@ -269,7 +272,7 @@ class StateCapturer {
     });
 
     // Radios
-    document.querySelectorAll('input[type="radio"]').forEach(el => {
+    this.doc.querySelectorAll('input[type="radio"]').forEach(el => {
       if (this.isVisible(el)) {
         result.radios.push({
           id: el.id || null,
@@ -298,32 +301,32 @@ class StateCapturer {
     };
 
     // Check for password fields
-    const passwordFields = document.querySelectorAll('input[type="password"]');
+    const passwordFields = this.doc.querySelectorAll('input[type="password"]');
     info.hasPasswordFields = passwordFields.length > 0;
 
     // Check for reCAPTCHA
-    if (document.querySelector('.g-recaptcha, [data-sitekey]') ||
-        document.querySelector('iframe[src*="recaptcha"]')) {
+    if (this.doc.querySelector('.g-recaptcha, [data-sitekey]') ||
+        this.doc.querySelector('iframe[src*="recaptcha"]')) {
       info.hasCaptcha = true;
       info.captchaType = 'recaptcha';
     }
 
     // Check for hCaptcha
-    if (document.querySelector('.h-captcha')) {
+    if (this.doc.querySelector('.h-captcha')) {
       info.hasCaptcha = true;
       info.captchaType = 'hcaptcha';
     }
 
     // Check for Cloudflare challenge
-    if (document.querySelector('#cf-wrapper, #challenge-form, .cf-browser-verification')) {
+    if (this.doc.querySelector('#cf-wrapper, #challenge-form, .cf-browser-verification')) {
       info.hasCloudflareChallenge = true;
     }
 
     // Check if login page
-    const hasLoginForm = !!(document.querySelector('form') &&
-      (document.querySelector('input[type="password"]') ||
-       document.querySelector('[name*="login"], [name*="username"], [id*="login"]')));
-    const hasLoginKeywords = /login|sign.?in|log.?in/i.test(document.body.textContent);
+    const hasLoginForm = !!(this.doc.querySelector('form') &&
+      (this.doc.querySelector('input[type="password"]') ||
+       this.doc.querySelector('[name*="login"], [name*="username"], [id*="login"]')));
+    const hasLoginKeywords = /login|sign.?in|log.?in/i.test(this.doc.body.textContent);
 
     info.isLoginPage = info.hasPasswordFields && (hasLoginForm || hasLoginKeywords);
 
@@ -344,16 +347,16 @@ class StateCapturer {
    * @returns {object}
    */
   captureIdentity() {
-    const url = window.location.href;
-    const meta = document.querySelector('meta[name="description"]');
-    const canonical = document.querySelector('link[rel="canonical"]');
+    const url = this.win.location.href;
+    const meta = this.doc.querySelector('meta[name="description"]');
+    const canonical = this.doc.querySelector('link[rel="canonical"]');
 
     return {
       url,
-      title: document.title,
+      title: this.doc.title,
       meta_description: meta ? meta.content.substring(0, 200) : null,
       canonical_url: canonical ? canonical.href : null,
-      lang: document.documentElement.lang || null,
+      lang: this.doc.documentElement.lang || null,
       page_type: this._detectPageType(),
       security: this.getSecurityInfo(),
       is_sensitive: this.isSensitiveURL(url)
@@ -365,9 +368,9 @@ class StateCapturer {
    * @returns {string}
    */
   _detectPageType() {
-    const url = window.location.href.toLowerCase();
-    const title = document.title.toLowerCase();
-    const body = document.body;
+    const url = this.win.location.href.toLowerCase();
+    const title = this.doc.title.toLowerCase();
+    const body = this.doc.body;
 
     // Login/auth
     const security = this.getSecurityInfo();
@@ -385,7 +388,7 @@ class StateCapturer {
     if (forms.length > 0 && inputs.length >= 3) return 'form';
 
     // Product page — schema.org markup or common patterns
-    if (document.querySelector('[itemtype*="schema.org/Product"], [itemtype*="schema.org/Offer"]')) {
+    if (this.doc.querySelector('[itemtype*="schema.org/Product"], [itemtype*="schema.org/Offer"]')) {
       return 'product';
     }
 
@@ -394,7 +397,7 @@ class StateCapturer {
     if (repeatedGroups.length > 0 && repeatedGroups[0].count >= 5) return 'listing';
 
     // Article — has <article> tag or main content with mostly text
-    if (document.querySelector('article, [itemtype*="schema.org/Article"], [itemtype*="schema.org/NewsArticle"]')) {
+    if (this.doc.querySelector('article, [itemtype*="schema.org/Article"], [itemtype*="schema.org/NewsArticle"]')) {
       return 'article';
     }
 
@@ -411,7 +414,7 @@ class StateCapturer {
       headings: this._getHeadings(),
       actions: this._getTopActions(),
       counts: this._getElementCounts(),
-      scroll_pages: Math.ceil(document.documentElement.scrollHeight / Math.max(window.innerHeight, 1)),
+      scroll_pages: Math.ceil(this.doc.documentElement.scrollHeight / Math.max(this.win.innerHeight, 1)),
       repeated_regions: this._findRepeatedRegions(5)
     };
   }
@@ -433,7 +436,7 @@ class StateCapturer {
     const landmarks = [];
 
     for (const sel of selectors) {
-      document.querySelectorAll(sel).forEach(el => {
+      this.doc.querySelectorAll(sel).forEach(el => {
         if (seen.has(el) || !this.isVisible(el)) return;
         seen.add(el);
 
@@ -466,7 +469,7 @@ class StateCapturer {
   _getLabelledByText(el) {
     const id = el.getAttribute('aria-labelledby');
     if (!id) return null;
-    const ref = document.getElementById(id);
+    const ref = this.doc.getElementById(id);
     return ref ? ref.textContent.trim().substring(0, 80) : null;
   }
 
@@ -476,7 +479,7 @@ class StateCapturer {
    */
   _getHeadings() {
     const headings = [];
-    document.querySelectorAll('h1, h2, h3, h4, h5, h6').forEach(el => {
+    this.doc.querySelectorAll('h1, h2, h3, h4, h5, h6').forEach(el => {
       if (!this.isVisible(el)) return;
       const text = el.textContent.trim();
       if (!text) return;
@@ -498,7 +501,7 @@ class StateCapturer {
     const actions = [];
 
     // Search inputs — highest priority
-    document.querySelectorAll('input[type="search"], input[role="searchbox"], input[name*="search"], input[name*="query"], input[name*="q"], input[placeholder*="search" i]').forEach(el => {
+    this.doc.querySelectorAll('input[type="search"], input[role="searchbox"], input[name*="search"], input[name*="query"], input[name*="q"], input[placeholder*="search" i]').forEach(el => {
       if (!this.isVisible(el)) return;
       actions.push({
         type: 'search',
@@ -509,7 +512,7 @@ class StateCapturer {
     });
 
     // Submit buttons and primary buttons
-    document.querySelectorAll('button[type="submit"], input[type="submit"], button.primary, button.btn-primary, [role="button"]').forEach(el => {
+    this.doc.querySelectorAll('button[type="submit"], input[type="submit"], button.primary, button.btn-primary, [role="button"]').forEach(el => {
       if (!this.isVisible(el)) return;
       const text = (el.textContent?.trim() || el.value || '').substring(0, 60);
       if (!text) return;
@@ -522,7 +525,7 @@ class StateCapturer {
     });
 
     // Regular buttons (non-submit)
-    document.querySelectorAll('button:not([type="submit"])').forEach(el => {
+    this.doc.querySelectorAll('button:not([type="submit"])').forEach(el => {
       if (!this.isVisible(el)) return;
       const text = (el.textContent?.trim() || '').substring(0, 60);
       if (!text || text.length < 2) return;
@@ -535,7 +538,7 @@ class StateCapturer {
     });
 
     // Navigation links (in nav elements)
-    document.querySelectorAll('nav a[href]').forEach(el => {
+    this.doc.querySelectorAll('nav a[href]').forEach(el => {
       if (!this.isVisible(el)) return;
       const text = (el.textContent?.trim() || '').substring(0, 60);
       if (!text) return;
@@ -565,13 +568,13 @@ class StateCapturer {
    */
   _getElementCounts() {
     return {
-      links: document.querySelectorAll('a[href]').length,
-      buttons: document.querySelectorAll('button, input[type="button"], input[type="submit"]').length,
-      inputs: document.querySelectorAll('input:not([type="hidden"]):not([type="button"]):not([type="submit"]), textarea').length,
-      forms: document.querySelectorAll('form').length,
-      images: document.querySelectorAll('img').length,
-      tables: document.querySelectorAll('table').length,
-      selects: document.querySelectorAll('select').length
+      links: this.doc.querySelectorAll('a[href]').length,
+      buttons: this.doc.querySelectorAll('button, input[type="button"], input[type="submit"]').length,
+      inputs: this.doc.querySelectorAll('input:not([type="hidden"]):not([type="button"]):not([type="submit"]), textarea').length,
+      forms: this.doc.querySelectorAll('form').length,
+      images: this.doc.querySelectorAll('img').length,
+      tables: this.doc.querySelectorAll('table').length,
+      selects: this.doc.querySelectorAll('select').length
     };
   }
 
@@ -586,7 +589,7 @@ class StateCapturer {
     // Look for common repeating containers
     const containerSelectors = ['ul', 'ol', 'tbody', 'div', 'section', 'main'];
     for (const containerSel of containerSelectors) {
-      document.querySelectorAll(containerSel).forEach(container => {
+      this.doc.querySelectorAll(containerSel).forEach(container => {
         if (!this.isVisible(container)) return;
 
         // Group children by tag+class signature
@@ -645,10 +648,10 @@ class StateCapturer {
 
     if (root === undefined) {
       if (xpath) {
-        const result = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
+        const result = this.doc.evaluate(xpath, this.doc, null, this.win.XPathResult.FIRST_ORDERED_NODE_TYPE, null);
         root = result.singleNodeValue;
       } else {
-        root = document.querySelector(selector);
+        root = this.doc.querySelector(selector);
       }
     }
     if (!root) {
