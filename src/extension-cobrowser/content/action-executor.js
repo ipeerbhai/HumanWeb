@@ -147,7 +147,7 @@ class ActionExecutor {
   async getElementScreenCoordinates(options) {
     try {
       // Use retry logic for dynamic content (e.g., LinkedIn job details pane)
-      const element = await this.findElementWithRetry(options);
+      const element = await this.findElementWithRetry({ ...options, topDocumentOnly: true });
 
       if (!element) {
         return {
@@ -286,6 +286,7 @@ class ActionExecutor {
       if (shadowEl) {
         return shadowEl;
       }
+      if (options.topDocumentOnly) return null;
 
       // 3. Try same-origin iframes
       const iframeResult = this.findInIframes(options.selector, index);
@@ -310,6 +311,7 @@ class ActionExecutor {
       if (result.snapshotLength > index) {
         return result.snapshotItem(index);
       }
+      if (options.topDocumentOnly) return null;
 
       // Try same-origin iframes for XPath
       const iframes = document.querySelectorAll('iframe');
@@ -1243,7 +1245,8 @@ class ActionExecutor {
       const rows = matches.flatMap((el, index) => el.nodeType === Node.ELEMENT_NODE ? [{ el, index }] : []);
       const elements = options.frameLocal ? rows.slice(0, options.limit || 50) : rows;
       const attributes = options.attributes || ['id', 'class', 'name', 'type', 'href', 'value'];
-      const qualify = options.frameLocal && window !== window.top;
+      const isTop = window === window.top;
+      const qualify = options.frameLocal && !isTop;
 
       let iframeScopedCount = 0;
 
@@ -1282,12 +1285,16 @@ class ActionExecutor {
         return info;
       });
 
+      let legacyTotal;
+      if (!options.frameLocal || isTop) {
+        legacyTotal = options.selector ? document.querySelectorAll(options.selector).length : elements.length;
+      }
       return {
         success: true,
         count: elements.length,
-        total: options.frameLocal && !options.legacyTotal ? rows.length :
-          (options.selector ? document.querySelectorAll(options.selector).length : elements.length),
+        total: options.frameLocal ? rows.length : legacyTotal,
         ...(options.frameLocal && { index_span: matches.length }),
+        ...(options.frameLocal && isTop && { legacy_total: legacyTotal }),
         elements: elementInfos,
         iframe_scoped: iframeScopedCount
       };

@@ -640,13 +640,12 @@ function waitForTabLoad(tabId, timeoutMs = 30000) {
 async function waitForContentScript(tabId, maxRetries = 15, delayMs = 200) {
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     try {
-      await browser.tabs.sendMessage(tabId, { type: 'command.navigate' }, { frameId: 0 });
-      return; // Content script responded — it's ready
+      const reply = await browser.tabs.sendMessage(tabId, { type: 'command.navigate' }, { frameId: 0 });
+      if (reply?.success) return;
     } catch (e) {
-      if (attempt < maxRetries - 1) {
-        await new Promise(r => setTimeout(r, delayMs));
-      }
+      // The new document may not have a listener yet.
     }
+    if (attempt < maxRetries - 1) await pause(delayMs);
   }
   throw new Error('Content script not ready after navigation');
 }
@@ -967,7 +966,7 @@ function frameRouter(tabId, deadline) {
   return { send, probe, probeDeadline };
 }
 
-async function renderedFrames(router) {
+async function renderedFrames(router, visibilityProbes = new Map()) {
   const tree = await router.probe(0, 'frame.tree');
   if (!tree?.children) return null;
   const frames = [];
@@ -975,7 +974,13 @@ async function renderedFrames(router) {
     if (id < 0) return;
     frames.push({ id, visible });
     if (!children.length) return;
-    const hidden = visible.then(show => show && router.probe(id, 'frame.hiddenChildren'));
+    const hidden = visible.then(show => {
+      if (!show) return false;
+      if (!visibilityProbes.has(id)) {
+        visibilityProbes.set(id, router.probe(id, 'frame.hiddenChildren').finally(() => visibilityProbes.delete(id)));
+      }
+      return visibilityProbes.get(id);
+    });
     for (const child of children) {
       visit(child, hidden.then(result => result !== false && (!Array.isArray(result) || !result.includes(child.id))));
     }
@@ -988,10 +993,10 @@ async function probeVisible(router, frame, type, payload) {
   return await frame.visible ? router.probe(frame.id, type, payload) : hiddenFrame;
 }
 
-async function locatePoint(router, point) {
+async function locatePoint(router, point, allowEmptyTop = false) {
   let frameId = 0;
   while (frameId >= 0) {
-    const hit = await router.probe(frameId, 'frame.hitTest', point);
+    const hit = await router.probe(frameId, 'frame.hitTest', { ...point, allowEmpty: allowEmptyTop && frameId === 0 });
     if (hit === missingReceiver || hit === frameTimedOut) break;
     if (hit.success === false) return { ...hit, ...frameReadMetadata([hit]) };
     if (hit.frameId === undefined) return { frameId, point: hit.point };
@@ -1036,8 +1041,7 @@ function frameReadMetadata(replies, listingFailed = false) {
 
 async function collectFrameReads(router, type, payload, listed, locator) {
   const framesToRead = listed ?? [{ id: 0, visible: true }];
-  const options = { ...payload, legacyTotal: framesToRead.length === 1 && framesToRead[0].id === 0 };
-  const replies = await Promise.all(framesToRead.map(frame => probeVisible(router, frame, type, options)));
+  const replies = await Promise.all(framesToRead.map(frame => probeVisible(router, frame, type, payload)));
   const frames = replies.flatMap((reply, i) => typeof reply !== 'symbol' && reply.success !== false ?
     [[framesToRead[i].id, reply]] : []);
   let combined = replies.find(reply => typeof reply !== 'symbol') || failure(locator ? 'The locator frame is gone. Read the page again.' :
@@ -1055,6 +1059,8 @@ async function collectFrameReads(router, type, payload, listed, locator) {
     let total = 0;
     let indexOffset = 0;
     let iframeScoped = 0;
+    let childContributed = false;
+    let legacyTotal;
     const kind = payload.selector ? 'selector' : 'xpath';
     for (const [id, reply] of frames) {
       for (const row of reply.elements.slice(0, (payload.limit || 50) - elements.length)) {
@@ -1069,66 +1075,116 @@ async function collectFrameReads(router, type, payload, listed, locator) {
         elements.push(element);
       }
       total += reply.total;
+      if (id) childContributed ||= reply.total > 0;
+      else legacyTotal = reply.legacy_total;
       indexOffset += reply.index_span;
     }
+    if (!childContributed && legacyTotal !== undefined) total = legacyTotal;
     combined = { success: true, count: elements.length, elements, total, iframe_scoped: iframeScoped };
   }
   return { ...combined, ...frameReadMetadata(replies, listed === null) };
 }
 
-async function probeSelectorRound(router, options, locator) {
-  const topProbe = locator ? null : router.probe(0, 'frame.match', options);
-  const listed = locator ? [{ id: locator.frameId, visible: true }] : await renderedFrames(router);
-  const frames = listed ?? [{ id: 0, visible: true }];
-  const settled = [];
-  const probes = frames.map(frame => {
-    const probe = frame.id === 0 && topProbe ? topProbe : probeVisible(router, frame, 'frame.match', options);
-    return probe.then(reply => {
-      settled.push(reply);
-      return reply;
-    });
-  });
-  const metadata = () => frameReadMetadata(settled, listed === null);
-  let index = options.index ?? 0;
+function selectorMatch(frames, index, locator) {
   let timedOutAhead = false;
-  for (let i = 0; i < probes.length; i++) {
-    const reply = await probes[i];
+  for (const { id, pending, reply } of frames) {
+    if (pending || reply === undefined) return { pending: true };
     if (reply === frameTimedOut) timedOutAhead = true;
     if (reply === missingReceiver && locator) {
-      return { error: 'The locator frame is gone. Read the page again.', metadata: metadata() };
+      return { error: 'The locator frame is gone. Read the page again.' };
     }
     if (reply.skipped_reason === 'sensitive' && !locator) continue;
-    if (reply.success === false) return { error: reply.error, metadata: metadata() };
+    if (reply.success === false) return { error: reply.error };
     if (typeof reply === 'symbol') continue;
     if (index >= 0 && index < reply.count) {
-      return { frameId: frames[i].id, index, ready: reply.ready?.[index] ?? true, timedOutAhead,
-        metadata: metadata() };
+      return { frameId: id, index, ready: reply.ready?.[index] ?? true, timedOutAhead };
     }
     index -= reply.count;
   }
-  return { timedOutAhead, listingFailed: listed === null, metadata: metadata() };
+  return { timedOutAhead };
+}
+
+async function waitForSelectorUpdate(pending, delay) {
+  if (delay === Infinity) return Promise.race(pending);
+  let timer;
+  try {
+    const tick = new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, delay)); });
+    await Promise.race([...pending, tick]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function locateSelector(router, type, payload, locator) {
   // Drag, selector scrolling, and section capture previously used a single lookup.
   const waitForGeometry = !['command.drag', 'command.scroll', 'command.getSection'].includes(type);
-  const deadline = Math.min(router.probeDeadline, Date.now() + (waitForGeometry ? 3000 : 0));
-  do {
-    const result = await probeSelectorRound(router, { ...payload, waitForGeometry }, locator);
-    if (result.error) return result;
-    const remaining = deadline - Date.now();
-    const wouldGuess = frameActions.has(type) && (result.timedOutAhead || result.listingFailed);
-    if (result.frameId !== undefined && result.ready && !wouldGuess) return result;
-    if (remaining <= 0) {
-      if (wouldGuess || (locator && result.timedOutAhead)) {
-        const error = result.listingFailed ? 'Frames could not be listed. Read the page again.' :
-          'A frame did not answer in time. Read the page again.';
-        return { error, metadata: result.metadata };
-      }
-      return result;
+  const start = Date.now();
+  const deadline = Math.min(router.probeDeadline, start + (waitForGeometry ? 3000 : 0));
+  const options = { ...payload, waitForGeometry };
+  const firstFrame = { id: locator?.frameId ?? 0, visible: true };
+  const states = new Map([[firstFrame.id, firstFrame]]);
+  const visibilityProbes = new Map();
+  let frames = [firstFrame];
+  let listing;
+  let listingFailed = false;
+  let nextPoll = start + 100;
+
+  function refreshFrames() {
+    listing = renderedFrames(router, visibilityProbes).then(listed => {
+      listingFailed = listed === null;
+      frames = (listed ?? [firstFrame]).map(({ id, visible }) => {
+        const state = states.get(id) ?? { id };
+        state.visible = visible;
+        states.set(id, state);
+        return state;
+      });
+      listing = null;
+    });
+  }
+
+  function startProbe(frame) {
+    frame.pending = probeVisible(router, frame, 'frame.match', options).then(reply => {
+      frame.reply = reply;
+      frame.pending = null;
+    });
+  }
+
+  if (!locator) refreshFrames();
+  for (;;) {
+    for (const frame of frames) {
+      if (!frame.pending && frame.reply === undefined) startProbe(frame);
     }
-    await pause(Math.min(100, remaining));
-  } while (true);
+
+    const result = selectorMatch(frames, payload.index ?? 0, locator);
+    const metadata = () => frameReadMetadata(frames.map(frame => frame.reply), listingFailed);
+    const expired = Date.now() >= deadline;
+    const wouldGuess = frameActions.has(type) && (result.timedOutAhead || (listingFailed && result.frameId !== 0));
+    if (result.error) return { error: result.error, metadata: metadata() };
+    if (result.frameId !== undefined && (result.frameId === 0 || !listing) &&
+        (result.ready || expired) && !wouldGuess) {
+      return { ...result, metadata: metadata() };
+    }
+    if (expired && !result.pending && !listing) {
+      if (wouldGuess || (locator && result.timedOutAhead)) {
+        const error = listingFailed ? 'Frames could not be listed. Read the page again.' :
+          'A frame did not answer in time. Read the page again.';
+        return { error, metadata: metadata() };
+      }
+      return { ...result, metadata: metadata() };
+    }
+
+    // Keep one outstanding probe per frame. Faster documents can take another sample on each tick.
+    if (!expired && Date.now() >= nextPoll) {
+      nextPoll = Date.now() + 100;
+      if (!locator && !listing) refreshFrames();
+      for (const frame of frames) {
+        if (!frame.pending && frame.reply !== frameTimedOut) startProbe(frame);
+      }
+    }
+    const pending = frames.map(frame => frame.pending).filter(Boolean);
+    if (listing) pending.push(listing);
+    await waitForSelectorUpdate(pending, expired ? Infinity : Math.min(nextPoll, deadline) - Date.now());
+  }
 }
 
 async function runFrameCommand(router, type, payload) {
@@ -1174,13 +1230,11 @@ async function runFrameCommand(router, type, payload) {
     if (target) {
       if (target.frameId !== frameId) return failure('Drag source and target must be in the same frame');
       payload.dragTarget = { frameLocal: true, [target.kind]: target.value, index: target.index };
-    } else if (payload.targetX != null && payload.targetY != null) {
-      const hit = await locatePoint(router, { x: payload.targetX, y: payload.targetY });
+    } else if (!payload.targetSelector && payload.targetX != null && payload.targetY != null) {
+      const hit = await locatePoint(router, { x: payload.targetX, y: payload.targetY }, frameId === 0);
       if (hit.success === false) return hit;
       if (hit.frameId !== frameId) return failure('Drag source and target must be in the same frame');
       ({ x: payload.targetX, y: payload.targetY } = hit.point);
-    } else if (payload.targetSelector) {
-      payload.dragTarget = { frameLocal: true, selector: payload.targetSelector };
     }
   }
 
@@ -1197,7 +1251,7 @@ async function runFrameCommand(router, type, payload) {
   }
   const result = await router.send(frameId, type, payload);
   const reply = typeof result === 'symbol' ? failure(locator ? 'The locator frame is gone. Read the page again.' :
-    'The action frame is unavailable') : result;
+    'The action frame is unavailable') : qualifyLocators(result, frameId);
   return { ...reply, ...metadata, ...frameReadMetadata([result]) };
 }
 
@@ -1208,7 +1262,7 @@ async function forwardCommandToTab(message) {
   let result = failure(error || 'No active tab');
   if (tabId) {
     try {
-      await waitForContentScript(tabId);
+      await waitForContentScript(tabId, 10, 300);
       const frameAware = frameReads.has(message.type) || frameActions.has(message.type);
       result = frameAware ? await runFrameCommand(frameRouter(tabId, deadline), message.type,
         { ...message.payload, frameLocal: true }) :

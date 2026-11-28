@@ -293,10 +293,10 @@ function hiddenChildFrames(root = document) {
   return hidden;
 }
 
-function hitTestFrame({ x = innerWidth / 2, y = innerHeight / 2 }) {
+function hitTestFrame({ x = innerWidth / 2, y = innerHeight / 2, allowEmpty = false }) {
   const point = { x, y };
   const element = actionExecutor.elementAtPoint(x, y);
-  if (!element) return { success: false, error: 'No element at the viewport point' };
+  if (!element) return allowEmpty ? { point } : { success: false, error: 'No element at the viewport point' };
   if (!element.matches('iframe, frame')) return { point };
 
   const rect = element.getBoundingClientRect();
