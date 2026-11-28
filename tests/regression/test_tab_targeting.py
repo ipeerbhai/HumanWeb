@@ -144,7 +144,9 @@ def test_unknown_tab_returns_clear_error(
     assert all(value not in text for value in (TAB_A, UNSELECTED, SELECTED)), message
     assert browser_session.driver.find_element(By.CSS_SELECTOR, STATUS).text == UNSELECTED
     named_id = re.search(rf"\b{missing_id}\b", text) is not None
-    missing_tab = re.search(r"\b(?:not found|does not exist|no such|unknown)\b", text, re.IGNORECASE)
+    not_found = re.search(r"\b(?:not found|does not exist|no such|unknown|invalid)\b", text, re.IGNORECASE)
+    # A not-found error about a selector or a frame says nothing about the tab.
+    missing_tab = not_found and not re.search(r"\b(?:selector|frame)s?\b", text, re.IGNORECASE)
     prompt = tool != "read" or elapsed < 2
     assert (named_id or missing_tab) and prompt, message
 
