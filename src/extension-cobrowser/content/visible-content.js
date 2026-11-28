@@ -3,6 +3,8 @@
   const excludedTags = new Set(['script', 'style', 'noscript', 'template']);
   const tableContainers = new Set(['table', 'thead', 'tbody', 'tfoot', 'tr']);
   const tableCells = new Set(['td', 'th']);
+  const layoutTableRoles = new Set(['presentation', 'none']);
+  const isDataTable = table => table && !layoutTableRoles.has(table.getAttribute('role')?.trim().toLowerCase());
   const isExcluded = node => excludedTags.has(node.localName);
   const isWithheldField = node => node?.localName === 'input' &&
     (node.type === 'hidden' || node.type === 'password');
@@ -32,7 +34,7 @@
       }
     }
 
-    text(node, { limit = Infinity, trim = false } = {}) {
+    text(node, { limit = Infinity, trim = false, formatTables = true } = {}) {
       let remaining = Math.max(0, Math.trunc(limit) || 0);
       if (!node || !remaining) return '';
       const excluded = excludedAncestor(node.ownerElement || node);
@@ -41,58 +43,99 @@
         return '';
       }
       const parts = [];
-      let rowBreak = '';
-      let endsWithCellSeparator = false;
-      const singleLine = text => text.replace(/[\r\n\f\v\u0085\u2028\u2029]+/g, ' ');
-      const push = text => {
+      let length = 0;
+      let lastTableDelimiterEnd = 0;
+      let needsLineBreak = false;
+      const atLineStart = () => /[\r\n][\t ]*$/.test(parts.at(-1) ?? '');
+      const push = (text, tableDelimiter = false) => {
         const part = text.slice(0, remaining);
-        if (part) parts.push(part);
+        if (!part) return;
+        parts.push(part);
+        length += part.length;
+        if (tableDelimiter) lastTableDelimiterEnd = length;
         remaining -= part.length;
       };
       const addText = (value, cellSeparator = false) => {
         const text = trim && !parts.length && !cellSeparator ? value.trimStart() : value;
         if (!text) return;
-        if (rowBreak && parts.length && !/[\r\n][\t ]*$/.test(parts.at(-1)) && !/^[\t ]*[\r\n]/.test(text)) {
-          push(rowBreak);
+        if (needsLineBreak && parts.length && !atLineStart() && !/^[\t ]*[\r\n]/.test(text)) {
+          push('\n');
         }
-        rowBreak = '';
-        push(text);
-        endsWithCellSeparator = cellSeparator;
+        needsLineBreak = false;
+        if (cellSeparator && remaining < text.length) {
+          remaining = 0;
+          return;
+        }
+        push(text, cellSeparator);
       };
-      const append = (parent, inCell) => {
-        const isRow = parent.localName === 'tr';
-        const skipIndent = tableContainers.has(parent.localName);
-        const lineBreak = inCell ? ' ' : '\n';
+      const newCell = () => ({ hasText: false, pendingSpace: false });
+      const addCellText = (value, cell) => {
+        const normalized = value.replace(/\s+/g, ' ');
+        const text = normalized.trim();
+        if (text) {
+          if (cell.hasText && (cell.pendingSpace || normalized.startsWith(' '))) addText(' ');
+          addText(text);
+          cell.hasText = true;
+        }
+        if (normalized) cell.pendingSpace = normalized.endsWith(' ');
+      };
+      const append = (parent, table, cell) => {
+        if (parent.localName === 'table') {
+          table = formatTables && isDataTable(parent) ? { rows: 0 } : null;
+          cell = null;
+        }
+        const isRow = table && parent.localName === 'tr';
+        const skipIndent = table && tableContainers.has(parent.localName);
         let seenCell = false;
-        if (isRow) rowBreak ||= lineBreak;
+        if (isRow) {
+          if (table.rows || (parts.length && !atLineStart())) push('\n', true);
+          needsLineBreak = false;
+          table.rows += 1;
+        }
         for (const child of parent.childNodes) {
           if (!remaining) break;
           if (isExcluded(child)) this.omitText(child);
           else if (child.nodeType === Node.ELEMENT_NODE) {
-            const isCell = tableCells.has(child.localName);
-            if (isRow && isCell) {
-              if (seenCell) addText(inCell ? ' ' : ' | ', true);
+            const childIsCell = table && tableCells.has(child.localName);
+            if (isRow && childIsCell) {
+              if (seenCell) addText(' | ', true);
               seenCell = true;
             }
-            if (inCell && child.localName === 'br') addText(' ');
-            else if (remaining) append(child, inCell || isCell);
+            if (cell && child.localName === 'br') {
+              addCellText(' ', cell);
+            } else if (remaining) {
+              append(child, table, childIsCell ? newCell() : cell);
+              if (cell && child.localName === 'table') {
+                cell.hasText = false;
+                cell.pendingSpace = false;
+              }
+            }
           } else if (child.nodeType === Node.TEXT_NODE || child.nodeType === Node.CDATA_SECTION_NODE) {
             if (skipIndent && !child.data.trim()) continue;
-            addText(inCell ? singleLine(child.data) : child.data);
+            if (cell) addCellText(child.data, cell);
+            else addText(child.data);
           }
         }
-        if (isRow) rowBreak = lineBreak;
+        if (isRow) needsLineBreak = true;
       };
-      if (node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
-        append(node, Boolean(node.closest?.('td, th')));
-      } else if (node.nodeType === Node.ATTRIBUTE_NODE) {
+      if (node.nodeType === Node.ATTRIBUTE_NODE) {
         addText(this.fieldValue(node, node.value));
       } else {
-        const text = node.textContent ?? '';
-        addText(node.parentElement?.closest('td, th') ? singleLine(text) : text);
+        const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+        const tableElement = element?.closest('table');
+        const table = formatTables && isDataTable(tableElement) ? { rows: 0 } : null;
+        const cellElement = table && element.closest('td, th');
+        const cell = cellElement && cellElement.closest('table') === tableElement ? newCell() : null;
+        if (node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
+          append(node, table, cell);
+        } else if (cell) {
+          addCellText(node.textContent ?? '', cell);
+        } else {
+          addText(node.textContent ?? '');
+        }
       }
       const text = parts.join('');
-      return trim && !endsWithCellSeparator ? text.trimEnd() : text;
+      return trim ? text.slice(0, Math.max(text.trimEnd().length, lastTableDelimiterEnd)) : text;
     }
 
     fieldValue(node, value = node.value, { name = 'value', additionallyWithheld = false } = {}) {

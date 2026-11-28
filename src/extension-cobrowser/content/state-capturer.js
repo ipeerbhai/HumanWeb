@@ -394,22 +394,17 @@ class StateCapturer {
   }
 
   _isPageElement(element) {
-    return !element.closest('#cobrowser-overlay');
+    return !element.closest('#cobrowser-overlay, #cobrowser-command-modal');
   }
 
   _getOpenRegions(reader) {
     const regions = [];
-    const candidates = document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], body > *');
-    for (const element of candidates) {
-      if (!this._isPageElement(element)) continue;
-      const nativeDialog = element.localName === 'dialog';
-      if (nativeDialog && !element.open) continue;
-      const role = element.getAttribute('role');
-      const dialog = nativeDialog || role === 'dialog' || role === 'alertdialog';
-      if (!dialog && !this._isLayeredBodyChild(element)) continue;
-      if (!this._isVisibleRegion(element)) continue;
-
-      const kind = dialog ? 'dialog' : 'panel';
+    const listedDialogs = [];
+    const dialogs = new Set(document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"]'));
+    const textReader = new globalThis.CoBrowserContentReader({ reportExcludedText: false });
+    const addRegion = (element, kind) => {
+      if (!this._isPageElement(element) || !this._isVisibleRegion(element)) return false;
+      if (!textReader.text(element, { limit: 1, trim: true, formatTables: false })) return false;
       const heading = element.querySelector('h1, h2, h3, h4, h5, h6, [role="heading"]');
       const label = this._getLabelledByText(element, reader) ||
         reader.text(heading, { limit: 80, trim: true }) || element.getAttribute('aria-label') || kind;
@@ -418,6 +413,18 @@ class StateCapturer {
         label: label.replace(/\s+/g, ' ').trim().substring(0, 80) || kind,
         selector: this._regionSelector(element)
       });
+      return true;
+    };
+
+    for (const dialog of dialogs) {
+      if (dialog.localName === 'dialog' && !dialog.open) continue;
+      if (addRegion(dialog, 'dialog')) listedDialogs.push(dialog);
+      if (regions.length === 5) return regions;
+    }
+    for (const element of document.body?.children ?? []) {
+      if (element.localName === 'dialog' || dialogs.has(element) || !this._isLayeredBodyChild(element)) continue;
+      if (listedDialogs.some(dialog => element.contains(dialog))) continue;
+      addRegion(element, 'panel');
       if (regions.length === 5) break;
     }
     return regions;
@@ -430,10 +437,13 @@ class StateCapturer {
   }
 
   _isVisibleRegion(element) {
+    if (element.closest('[aria-hidden="true" i], [inert]')) return false;
     for (let current = element; current; current = current.parentElement) {
       if (!this.isVisible(current, { checkTransparency: true })) return false;
     }
-    return true;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 &&
+      rect.right > 0 && rect.left < window.innerWidth && rect.bottom + window.scrollY > 0;
   }
 
   _regionSelector(element) {

@@ -1157,10 +1157,11 @@ async function collectFrameReads(router, type, payload, listed, locator) {
     combined = { ...Object.fromEntries(structureLists.map(key => [key, []])), counts: {}, scroll_pages: 1 };
     for (const [id, reply] of frames) {
       qualifyLocators(reply, id);
-      for (const key of structureLists) combined[key].push(...reply[key]);
+      for (const key of structureLists) combined[key].push(...(reply[key] ?? []));
       for (const [key, value] of Object.entries(reply.counts)) combined.counts[key] = (combined.counts[key] || 0) + value;
       combined.scroll_pages = Math.max(combined.scroll_pages, reply.scroll_pages);
     }
+    combined.open_regions = combined.open_regions.slice(0, 10);
   } else if (frames.length) {
     const elements = [];
     let total = 0;
