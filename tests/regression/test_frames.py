@@ -90,10 +90,14 @@ def test_xpath_query_preserves_unusual_ids_and_reusable_locators(call_tool: Call
     read = call_tool("cobrowser_read", {"xpath": locator})
     text = text_content(read)
     assert not read.isError, text
-    _, separator, body = text.partition("\n\nResult: ")
-    value = json.loads(body if separator else text)
-    result = value if separator else value["result"]
-    assert result["success"] is True and result["value"] == entries[0], text
+    readable_prefix = f"Text content from {locator}:\n\n"
+    if text.startswith(readable_prefix):
+        assert text.removeprefix(readable_prefix) == entries[0], text
+    else:
+        _, separator, body = text.partition("\n\nResult: ")
+        value = json.loads(body if separator else text)
+        result = value if separator else value["result"]
+        assert result["success"] is True and result["value"] == entries[0], text
 
 
 def test_coordinate_click_selects_entry(
