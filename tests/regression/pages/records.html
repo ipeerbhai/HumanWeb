@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Records index</title>
+<main id="fixture-records">
+  <h1>Records index</h1>
+  <div id="records-grid">
+    <table id="records-table">
+      <thead>
+        <tr><th>Record</th><th>Period</th><th>Mark</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Birch</td><td>Winter</td><td>81</td></tr>
+        <tr><td>Cedar</td><td>Spring</td><td>92</td></tr>
+        <tr><td>Maple</td><td>Summer</td><td>76</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div id="records-filler"></div>
+  <button type="button" id="open-record-details">Show record details</button>
+</main>
+<script>
+  const filler = document.querySelector('#records-filler');
+  for (let index = 1; index <= 21; index += 1) {
+    const heading = document.createElement('h2');
+    heading.textContent = `Record group ${index}`;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = `Choose record group ${index}`;
+    filler.append(heading, button);
+  }
+  for (let index = 1; index <= 6; index += 1) {
+    const group = document.createElement('ul');
+    for (let row = 1; row <= 3; row += 1) {
+      const item = document.createElement('li');
+      item.textContent = `Record group ${index}, row ${row}`;
+      group.append(item);
+    }
+    filler.append(group);
+  }
+</script>
+<script>
+  document.querySelector('#open-record-details').addEventListener('click', () => {
+    const panel = document.createElement('div');
+    panel.id = 'record-details';
+    panel.style.cssText = 'position: fixed; z-index: 10; top: 20px; right: 20px; background: white;';
+    panel.innerHTML = '<h2>Record details panel</h2><p>The selected record is Birch.</p>';
+
+    const dialog = document.createElement('dialog');
+    dialog.id = 'record-summary';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-labelledby', 'record-summary-heading');
+    dialog.innerHTML = '<h2 id="record-summary-heading">Term summary dialog</h2><p>The current term is Winter.</p>';
+    document.body.append(panel, dialog);
+    dialog.show();
+  }, {once: true});
+</script>

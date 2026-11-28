@@ -50,6 +50,9 @@ class BrowserSession:
     outer_url: str
     inner_url: str
     plain_url: str
+    records_url: str
+    tab_a_url: str
+    tab_b_url: str
 
     def open_page(self, url: str) -> None:
         self.driver.get(url)
@@ -373,11 +376,20 @@ def browser_session() -> Iterator[BrowserSession]:
                 assert active.json()["sessions"] == [session_id], "The popup did not connect the test service"
                 inner = (PAGES / "inner.html").read_text()
                 plain = (PAGES / "plain.html").read_text()
-                with _site({"/inner": inner, "/plain": plain}) as content:
+                pages = {
+                    "/inner": inner,
+                    "/plain": plain,
+                    "/records.html": (PAGES / "records.html").read_text(),
+                    "/tabA.html": (PAGES / "tabA.html").read_text(),
+                    "/tabB.html": (PAGES / "tabB.html").read_text(),
+                }
+                with _site(pages) as content:
                     outer = (PAGES / "outer.html").read_text().replace("{{INNER_URL}}", f"{content}/inner")
                     with _site({"/outer": outer}) as shell:
                         yield BrowserSession(driver, popup, web, env,
-                                             f"{shell}/outer", f"{content}/inner", f"{content}/plain")
+                                             f"{shell}/outer", f"{content}/inner", f"{content}/plain",
+                                             f"{content}/records.html", f"{content}/tabA.html",
+                                             f"{content}/tabB.html")
 
 
 @pytest.fixture(params=["http", "wrapper"])

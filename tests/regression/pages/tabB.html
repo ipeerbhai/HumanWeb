@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fixture Tab Bravo</title>
+<h1 id="tab-heading">Fixture Tab Bravo</h1>
+<button type="button" id="tab-select">Select record</button>
+<p id="tab-status">No record selected</p>
+<p style="min-height: 300vh">Scrollable records</p>
+<script>
+  document.querySelector('#tab-select').addEventListener('click', () => {
+    document.querySelector('#tab-status').textContent = 'Record selected';
+  });
+</script>
