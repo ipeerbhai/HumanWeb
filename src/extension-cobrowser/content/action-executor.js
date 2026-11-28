@@ -613,21 +613,27 @@ class ActionExecutor {
 
       // Use element activation for selector clicks and mouse events for coordinates and canvas.
       const isCanvasElement = element instanceof HTMLCanvasElement;
+      let anchor = element;
+      while (anchor && !anchor.matches?.('a')) {
+        anchor = anchor.assignedSlot ?? anchor.parentElement ?? anchor.getRootNode().host;
+      }
       let clickEvent;
 
       if (!isCoordinateClick && !isCanvasElement && element.click) {
-        const recordClick = event => { clickEvent = event; };
-        element.addEventListener('click', recordClick, { capture: true, once: true });
+        const recordClick = event => {
+          if (!clickEvent && event.composedPath()[0] === element) clickEvent = event;
+        };
+        window.addEventListener('click', recordClick, true);
         try {
           element.click();
         } finally {
-          element.removeEventListener('click', recordClick, true);
+          window.removeEventListener('click', recordClick, true);
         }
 
         // For links/buttons that open popups, also try focus + keyboard
         // This can help with some sites that check for keyboard activation
-        if (!clickEvent?.defaultPrevented && (element.tagName === 'A' || element.tagName === 'BUTTON' ||
-            element.getAttribute('role') === 'button' || element.getAttribute('role') === 'link')) {
+        if (element.tagName === 'A' || element.tagName === 'BUTTON' ||
+            element.getAttribute('role') === 'button' || element.getAttribute('role') === 'link') {
           element.focus();
           element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
           element.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
@@ -674,7 +680,7 @@ class ActionExecutor {
         element.dispatchEvent(clickEvent);
       }
 
-      const newTabLink = clickEvent && !clickEvent.defaultPrevented && this.findNewTabLink(element);
+      const newTabLink = clickEvent && !clickEvent.defaultPrevented && this.findNewTabLink(anchor);
       return { success: true, ...(newTabLink && { new_tab_link: newTabLink }) };
     } catch (error) {
       return {
@@ -684,19 +690,16 @@ class ActionExecutor {
     }
   }
 
-  findNewTabLink(element) {
-    let anchor = element;
-    while (anchor && !anchor.matches?.('a[href]')) {
-      anchor = anchor.assignedSlot ?? anchor.parentElement ?? anchor.getRootNode().host;
-    }
-    if (!anchor || anchor.hasAttribute('download')) return null;
+  findNewTabLink(anchor) {
+    const href = anchor?.getAttribute('href');
+    if (href == null || anchor.hasAttribute('download')) return null;
 
     const target = anchor.getAttribute('target') ?? document.querySelector('base[target]')?.target;
     if (!target || ['_self', '_parent', '_top'].includes(target.toLowerCase())) return null;
     const rel = (anchor.getAttribute('rel') || '').toLowerCase().split(/\s+/);
     const independent = target.toLowerCase() === '_blank' || rel.includes('noopener') || rel.includes('noreferrer');
     return {
-      url: new URL(anchor.getAttribute('href'), anchor.baseURI).href,
+      url: new URL(href, anchor.baseURI).href,
       target: independent ? '_blank' : target
     };
   }
