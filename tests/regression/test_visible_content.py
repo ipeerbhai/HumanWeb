@@ -42,7 +42,7 @@ def _three_items(text: str) -> bool:
 def _one_element(text: str) -> bool:
     if text.startswith("{"):
         return len(_result(text).get("elements", [])) == 1
-    return re.search(r"^Found 1 elements", text) is not None
+    return re.search(r"^Found 1 elements", text, re.MULTILINE) is not None
 
 
 def _names_text_input(text: str) -> bool:
