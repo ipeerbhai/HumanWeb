@@ -1,5 +1,6 @@
 """R1: structure, selector reads, coordinate clicks, and container scrolling."""
 import json
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -65,6 +66,34 @@ def test_read_finds_inner_selector(call_tool: CallTool) -> None:
         assert result.get("success") is True, text[:600]
         value = result.get("value")
     assert value == ENTRIES[1], f"Expected the element's own text, got {value!r}"
+
+
+@pytest.mark.usefixtures("framed")
+def test_xpath_query_preserves_unusual_ids_and_reusable_locators(call_tool: CallTool) -> None:
+    entries = (*ENTRIES, "Fixture entry Delta")
+    reply = call_tool("cobrowser_query_all", {"xpath": "//nav[@aria-label='Fixture entry list']/button"})
+    text = text_content(reply)
+    assert not reply.isError, text
+    if text.startswith("{"):
+        query = json.loads(text)["result"]
+        assert query["count"] == query["total"] == len(entries), text
+        names = [element["text"] for element in query["elements"]]
+        locator = query["elements"][0]["xpath"]
+    else:
+        assert text.startswith(f"Found {len(entries)} elements (of {len(entries)} total matching"), text
+        names = re.findall(r'^\[\d+\] <button[^>]*> "([^"]+)"$', text, re.MULTILINE)
+        xpath_line = re.search(r"^    xpath: (.+)$", text, re.MULTILINE)
+        assert xpath_line is not None, text
+        locator = xpath_line[1]
+    assert names == list(entries), text
+
+    read = call_tool("cobrowser_read", {"xpath": locator})
+    text = text_content(read)
+    assert not read.isError, text
+    _, separator, body = text.partition("\n\nResult: ")
+    value = json.loads(body if separator else text)
+    result = value if separator else value["result"]
+    assert result["success"] is True and result["value"] == entries[0], text
 
 
 def test_coordinate_click_selects_entry(
