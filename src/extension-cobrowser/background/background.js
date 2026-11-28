@@ -25,7 +25,7 @@ const _tabClaims = new Map();
 const tabRequests = new Map();
 const observedRequests = { urls: ['<all_urls>'], types: ['main_frame', 'sub_frame', 'xmlhttprequest'] };
 
-function startObservedRequest({ tabId, requestId }) {
+function startObservedRequest({ tabId, requestId, type }) {
   if (tabId < 0) return;
   let activity = tabRequests.get(tabId);
   if (!activity) {
@@ -33,7 +33,9 @@ function startObservedRequest({ tabId, requestId }) {
     tabRequests.set(tabId, activity);
   }
   // A redirect repeats the start event with the same request ID.
-  if (!activity.inFlight.has(requestId)) activity.inFlight.set(requestId, performance.now());
+  if (activity.inFlight.has(requestId)) return;
+  if (type === 'main_frame') activity.inFlight.clear();
+  activity.inFlight.set(requestId, performance.now());
 }
 
 function finishObservedRequest({ tabId, requestId }) {
@@ -968,11 +970,10 @@ function tabIsSettled(tabId) {
   const activity = tabRequests.get(tabId);
   if (!activity) return true;
   const now = performance.now();
-  if (now - activity.lastFinished < 300) return false;
-  for (const started of activity.inFlight.values()) {
-    if (now - started <= 30_000) return false;
+  for (const [requestId, started] of activity.inFlight) {
+    if (now - started > 30_000) activity.inFlight.delete(requestId);
   }
-  return true;
+  return activity.inFlight.size === 0 && now - activity.lastFinished >= 300;
 }
 
 async function waitForTabToSettle(tabId, deadline) {
