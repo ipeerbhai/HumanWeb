@@ -1273,8 +1273,13 @@ class ActionExecutor {
         const xpath = this.getSmartXPath(el);
         if (!qualify || this.verifyXPath(xpath, el)) info.xpath = xpath;
         if (qualify) {
-          const hits = this.findAllElements({ frameLocal: true, selector: info.selector, limit: 2 });
-          if (hits.length !== 1 || hits[0] !== el) delete info.selector;
+          try {
+            const hits = this.findAllElements({ frameLocal: true, selector: info.selector, limit: 2 });
+            if (hits.length !== 1 || hits[0] !== el) delete info.selector;
+          } catch (error) {
+            delete info.selector;
+            info.selector_check_failed = true;
+          }
         }
 
         if (el._cobrowserIframe) {
@@ -1314,7 +1319,7 @@ class ActionExecutor {
    */
   generateSelector(el) {
     if (el.id) {
-      return `#${el.id}`;
+      return `#${CSS.escape(el.id)}`;
     }
 
     const tag = el.tagName.toLowerCase();
@@ -1353,7 +1358,7 @@ class ActionExecutor {
         child => child.tagName === el.tagName
       );
       const index = siblings.indexOf(el) + 1;
-      const parentSelector = parent.id ? `#${parent.id}` : parent.tagName.toLowerCase();
+      const parentSelector = parent.id ? `#${CSS.escape(parent.id)}` : parent.tagName.toLowerCase();
       return `${parentSelector} > ${tag}:nth-of-type(${index})`;
     }
 

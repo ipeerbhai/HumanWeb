@@ -1029,12 +1029,15 @@ function qualifyLocators(result, frameId) {
   return result;
 }
 
-function frameReadMetadata(replies, listingFailed = false) {
+function frameReadMetadata(replies, listingFailed = false, readErrors = []) {
   const sensitive = replies.filter(reply => reply?.skipped_reason === 'sensitive').length;
-  const skipped = replies.filter(reply => reply === missingReceiver || reply === frameTimedOut).length + sensitive;
+  const skipped = replies.filter(reply => reply === missingReceiver || reply === frameTimedOut).length +
+    sensitive + readErrors.length;
+  const reasons = { ...(sensitive && { sensitive }), ...(readErrors.length && { read_failed: readErrors.length }) };
   return {
     ...(skipped && { skipped_frames: skipped }),
-    ...(sensitive && { skipped_frame_reasons: { sensitive } }),
+    ...((sensitive || readErrors.length) && { skipped_frame_reasons: reasons }),
+    ...(readErrors.length && { frame_read_errors: readErrors }),
     ...(listingFailed && { frame_listing_error: 'Frames could not be listed' })
   };
 }
@@ -1042,6 +1045,11 @@ function frameReadMetadata(replies, listingFailed = false) {
 async function collectFrameReads(router, type, payload, listed, locator) {
   const framesToRead = listed ?? [{ id: 0, visible: true }];
   const replies = await Promise.all(framesToRead.map(frame => probeVisible(router, frame, type, payload)));
+  const readErrors = replies.flatMap((reply, i) => {
+    const id = framesToRead[i].id;
+    return id && reply?.success === false && reply.skipped_reason !== 'sensitive' ?
+      [{ frame_id: id, error: reply.error || 'Unknown frame read error' }] : [];
+  });
   const frames = replies.flatMap((reply, i) => typeof reply !== 'symbol' && reply.success !== false ?
     [[framesToRead[i].id, reply]] : []);
   let combined = replies.find(reply => typeof reply !== 'symbol') || failure(locator ? 'The locator frame is gone. Read the page again.' :
@@ -1064,10 +1072,11 @@ async function collectFrameReads(router, type, payload, listed, locator) {
     const kind = payload.selector ? 'selector' : 'xpath';
     for (const [id, reply] of frames) {
       for (const row of reply.elements.slice(0, (payload.limit || 50) - elements.length)) {
-        const element = { ...row, index: indexOffset + row.index };
+        const { selector_check_failed, ...element } = row;
+        element.index = indexOffset + row.index;
         if (id) {
           const exact = frameLocator(id, kind, payload[kind], row.index);
-          element.selector = row.selector ? frameLocator(id, 'selector', row.selector) : exact;
+          if (!selector_check_failed) element.selector = row.selector ? frameLocator(id, 'selector', row.selector) : exact;
           element.xpath = row.xpath ? frameLocator(id, 'xpath', row.xpath) : exact;
           element.iframe = true;
           iframeScoped++;
@@ -1082,7 +1091,7 @@ async function collectFrameReads(router, type, payload, listed, locator) {
     if (!childContributed && legacyTotal !== undefined) total = legacyTotal;
     combined = { success: true, count: elements.length, elements, total, iframe_scoped: iframeScoped };
   }
-  return { ...combined, ...frameReadMetadata(replies, listed === null) };
+  return { ...combined, ...frameReadMetadata(replies, listed === null, readErrors) };
 }
 
 function selectorMatch(frames, index, locator) {

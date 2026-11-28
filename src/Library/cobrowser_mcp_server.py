@@ -119,9 +119,13 @@ def _skipped_frames_note(data: dict) -> str:
     reasons = data.get("skipped_frame_reasons", {})
     skipped = f"Frames skipped: {count}" if count else ""
     if reasons:
-        summary = ", ".join(f"{number} {reason}" for reason, number in reasons.items())
+        summary = ", ".join(f"{number} {reason.replace('_', ' ')}" for reason, number in reasons.items())
         skipped += f" ({summary})"
     lines = [line for line in (skipped, data.get("frame_listing_error")) if line]
+    lines.extend(
+        f"Frame {failure['frame_id']} read failed: {failure['error']}"
+        for failure in data.get("frame_read_errors", [])
+    )
     return "\n\n" + "\n".join(lines) if lines else ""
 
 
