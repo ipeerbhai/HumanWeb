@@ -185,30 +185,31 @@ async function handleTabRelease(message) {
  * Resolve the tab ID to route a command to.
  * If tab_id is specified in the message payload, use it.
  * Otherwise fall back to the active tab (backwards compatible).
- * Returns { tabId, error } — error is set if the tab is claimed by a different agent.
+ * Returns { tab, error } for the requested tab or the current active tab.
  */
 async function resolveCommandTab(message) {
   const requestedTabId = message.payload?.tab_id;
   const agentId = message.payload?.agent_id || null;
 
   if (requestedTabId != null) {
-    // Check claim
+    let tab;
+    try {
+      tab = await browser.tabs.get(requestedTabId);
+    } catch {
+      return { error: `Tab ${requestedTabId} not found` };
+    }
     const claimHolder = _tabClaims.get(requestedTabId);
     if (claimHolder && claimHolder !== agentId) {
       return {
-        tabId: null,
         error: `Tab claimed by agent ${claimHolder}, use cobrowser_tab_list to find available tabs`
       };
     }
-    return { tabId: requestedTabId, error: null };
+    return { tab };
   }
 
   // Fall back to active tab
-  const tabs = await browser.tabs.query({ active: true, currentWindow: true });
-  if (tabs.length === 0) {
-    return { tabId: null, error: 'No active tab' };
-  }
-  return { tabId: tabs[0].id, error: null };
+  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+  return tab ? { tab } : { error: 'No active tab' };
 }
 
 /**
@@ -665,16 +666,9 @@ async function handleNavigateCommand(message) {
   console.log('[Co-Browser] Navigating to:', url);
 
   try {
-    const { tabId, error: tabError } = await resolveCommandTab(message);
-    if (!tabId) {
-      wsManager.send({
-        type: 'command.navigate.result',
-        session_id: currentSessionId,
-        correlation_id: message.id,
-        payload: { success: false, error: tabError || 'No active tab' }
-      });
-      return { success: false, error: tabError || 'No active tab' };
-    }
+    const { tab, error } = await resolveCommandTab(message);
+    if (!tab) throw new Error(error);
+    const tabId = tab.id;
 
     // Start navigation and wait for page load completion
     const loadPromise = waitForTabLoad(tabId);
@@ -714,17 +708,16 @@ async function handleScreenshotCommand(message) {
   console.log('[Co-Browser] Taking screenshot');
 
   try {
-    const { tabId, error: tabError } = await resolveCommandTab(message);
-    if (tabError) throw new Error(tabError);
+    const { tab, error } = await resolveCommandTab(message);
+    if (!tab) throw new Error(error);
+    const { id: tabId, windowId } = tab;
+    const notInFront = `Tab ${tabId} is not in front`;
+    if (!tab.active) throw new Error(notInFront);
 
-    const { windowId } = await browser.tabs.get(tabId);
-    const [visibleTab] = await browser.tabs.query({ windowId, active: true });
-    if (!visibleTab) throw new Error('No active tab');
-
-    const zoom = await browser.tabs.getZoom(visibleTab.id);
+    const zoom = await browser.tabs.getZoom(tabId);
     let viewport;
     try {
-      [viewport] = await browser.tabs.executeScript(visibleTab.id, {
+      [viewport] = await browser.tabs.executeScript(tabId, {
         frameId: 0,
         code: '({ width: window.innerWidth, height: window.innerHeight })'
       });
@@ -732,13 +725,28 @@ async function handleScreenshotCommand(message) {
       console.debug('[Co-Browser] Using tab dimensions for screenshot:', error.message);
     }
     // Tab dimensions are in unzoomed CSS pixels, including on pages that refuse script injection.
-    viewport ??= { width: Math.round(visibleTab.width / zoom), height: Math.round(visibleTab.height / zoom) };
+    viewport ??= { width: Math.round(tab.width / zoom), height: Math.round(tab.height / zoom) };
     if (!(viewport.width > 0 && viewport.height > 0)) {
       throw new Error('Could not measure the visible tab viewport');
     }
 
     const capture = async (scale) => {
-      const url = await browser.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 60, scale });
+      // Discard a capture if selection changed, even if the original tab is active again.
+      let activationChanged = false;
+      const recordActivation = (event) => {
+        if (event.windowId === windowId) activationChanged = true;
+      };
+      browser.tabs.onActivated.addListener(recordActivation);
+      let url;
+      try {
+        const before = await browser.tabs.get(tabId);
+        if (!before.active || before.windowId !== windowId) throw new Error(notInFront);
+        url = await browser.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 60, scale });
+        const after = await browser.tabs.get(tabId);
+        if (activationChanged || !after.active || after.windowId !== windowId) throw new Error(notInFront);
+      } finally {
+        browser.tabs.onActivated.removeListener(recordActivation);
+      }
       const prefix = 'data:image/jpeg;base64,';
       if (!url.startsWith(prefix)) throw new Error('Firefox did not return a JPEG screenshot');
       const image = new Image();
@@ -750,7 +758,7 @@ async function handleScreenshotCommand(message) {
     const maxBase64Length = 350_000;
     const cssSide = Math.max(viewport.width, viewport.height);
     // Firefox draws at the requested scale times full page zoom. Tab dimensions also cover viewport rounding.
-    const captureSide = Math.max(cssSide * zoom, visibleTab.width, visibleTab.height);
+    const captureSide = Math.max(cssSide * zoom, tab.width, tab.height);
     const requestedScale = Math.min(1568, cssSide) / captureSide;
     let screenshot = await capture(requestedScale);
     if (screenshot.data.length > maxBase64Length) {
@@ -1123,6 +1131,7 @@ function frameReadMetadata(replies, listingFailed = false, readErrors = []) {
     sensitive + readErrors.length;
   const reasons = { ...(sensitive && { sensitive }), ...(readErrors.length && { read_failed: readErrors.length }) };
   return {
+    ...(replies.some(reply => reply?.withheld === true) && { withheld: true }),
     ...(skipped && { skipped_frames: skipped }),
     ...((sensitive || readErrors.length) && { skipped_frame_reasons: reasons }),
     ...(readErrors.length && { frame_read_errors: readErrors }),
@@ -1356,9 +1365,10 @@ async function runFrameCommand(router, type, payload) {
 // Resolve claims first, retry after navigation, then send exactly one socket result.
 async function forwardCommandToTab(message) {
   const deadline = Date.now() + (message.timeout_ms ?? 30_000);
-  const { tabId, error } = await resolveCommandTab(message);
-  let result = failure(error || 'No active tab');
-  if (tabId) {
+  const { tab, error } = await resolveCommandTab(message);
+  let result = failure(error);
+  if (tab) {
+    const tabId = tab.id;
     try {
       await waitForContentScript(tabId, 10, 300);
       const frameAware = frameReads.has(message.type) || frameActions.has(message.type);

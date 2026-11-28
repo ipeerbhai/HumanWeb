@@ -66,35 +66,11 @@ class StateCapturer {
    * @param {object} options - { maxLength }
    * @returns {string}
    */
-  getCleanedDOM(options = {}) {
+  getCleanedDOM(options = {}, reader = new globalThis.CoBrowserContentReader({ reportExcludedText: false })) {
     const maxLength = options.maxLength || 100000;
-
-    // Clone the document body
-    const clone = document.body.cloneNode(true);
-
-    // Remove script tags
-    clone.querySelectorAll('script').forEach(el => el.remove());
-
-    // Remove style tags
-    clone.querySelectorAll('style').forEach(el => el.remove());
-
-    // Remove noscript tags
-    clone.querySelectorAll('noscript').forEach(el => el.remove());
-
-    // Remove inline event handlers
-    clone.querySelectorAll('*').forEach(el => {
-      this.eventAttributes.forEach(attr => {
-        el.removeAttribute(attr);
-      });
-
-      // Redact password field values
-      if (el.tagName === 'INPUT' && el.type === 'password') {
-        el.value = '';
-        el.removeAttribute('value');
-      }
+    let html = reader.markup(document.body, {
+      stripExcludedElements: true, eventAttributes: this.eventAttributes
     });
-
-    let html = clone.innerHTML;
 
     // Truncate if too long
     if (html.length > maxLength) {
@@ -191,7 +167,7 @@ class StateCapturer {
    * Get interactive elements on the page
    * @returns {object}
    */
-  getInteractiveElements() {
+  getInteractiveElements(reader = new globalThis.CoBrowserContentReader()) {
     const result = {
       buttons: [],
       links: [],
@@ -207,7 +183,7 @@ class StateCapturer {
         result.buttons.push({
           id: el.id || null,
           selector: this.buildSelector(el),
-          text: el.textContent?.trim() || el.value || '',
+          text: reader.text(el).trim() || reader.fieldValue(el) || '',
           type: el.type || 'button'
         });
       }
@@ -219,7 +195,7 @@ class StateCapturer {
         result.links.push({
           id: el.id || null,
           selector: this.buildSelector(el),
-          text: el.textContent?.trim() || '',
+          text: reader.text(el).trim(),
           href: el.href
         });
       }
@@ -242,8 +218,8 @@ class StateCapturer {
     document.querySelectorAll('select').forEach(el => {
       if (this.isVisible(el)) {
         const options = Array.from(el.options).map(opt => ({
-          value: opt.value,
-          text: opt.text
+          value: reader.fieldValue(opt),
+          text: reader.optionText(opt)
         }));
         result.selects.push({
           id: el.id || null,
@@ -273,7 +249,7 @@ class StateCapturer {
           id: el.id || null,
           selector: this.buildSelector(el),
           name: el.name || null,
-          value: el.value,
+          value: reader.fieldValue(el),
           checked: el.checked
         });
       }
@@ -404,21 +380,22 @@ class StateCapturer {
    * @returns {object}
    */
   captureStructure() {
-    return {
-      landmarks: this._getLandmarks(),
-      headings: this._getHeadings(),
-      actions: this._getTopActions(),
+    const reader = new globalThis.CoBrowserContentReader();
+    return reader.reply({
+      landmarks: this._getLandmarks(reader),
+      headings: this._getHeadings(reader),
+      actions: this._getTopActions(reader),
       counts: this._getElementCounts(),
       scroll_pages: Math.ceil(document.documentElement.scrollHeight / Math.max(window.innerHeight, 1)),
-      repeated_regions: this._findRepeatedRegions(5)
-    };
+      repeated_regions: this._findRepeatedRegions(5, reader)
+    });
   }
 
   /**
    * Get semantic landmarks with size info
    * @returns {Array}
    */
-  _getLandmarks() {
+  _getLandmarks(reader) {
     const selectors = [
       'main', 'nav', 'aside', 'header', 'footer',
       'section[aria-label]', 'section[aria-labelledby]',
@@ -438,7 +415,7 @@ class StateCapturer {
         const tag = el.tagName.toLowerCase();
         const role = el.getAttribute('role');
         const label = el.getAttribute('aria-label')
-          || this._getLabelledByText(el)
+          || this._getLabelledByText(el, reader)
           || role
           || tag;
 
@@ -446,7 +423,7 @@ class StateCapturer {
           tag,
           role: role || null,
           label: label.substring(0, 80),
-          chars: el.textContent.length,
+          chars: reader.text(el).length,
           children: el.children.length,
           selector: this.buildSelector(el)
         });
@@ -461,22 +438,22 @@ class StateCapturer {
    * @param {Element} el
    * @returns {string|null}
    */
-  _getLabelledByText(el) {
+  _getLabelledByText(el, reader) {
     const id = el.getAttribute('aria-labelledby');
     if (!id) return null;
     const ref = document.getElementById(id);
-    return ref ? ref.textContent.trim().substring(0, 80) : null;
+    return ref ? reader.text(ref).trim().substring(0, 80) : null;
   }
 
   /**
    * Get visible headings
    * @returns {Array}
    */
-  _getHeadings() {
+  _getHeadings(reader) {
     const headings = [];
     document.querySelectorAll('h1, h2, h3, h4, h5, h6').forEach(el => {
       if (!this.isVisible(el)) return;
-      const text = el.textContent.trim();
+      const text = reader.text(el).trim();
       if (!text) return;
 
       headings.push({
@@ -492,7 +469,7 @@ class StateCapturer {
    * Get top actionable elements (buttons, search boxes, prominent links)
    * @returns {Array}
    */
-  _getTopActions() {
+  _getTopActions(reader) {
     const actions = [];
 
     // Search inputs — highest priority
@@ -509,7 +486,7 @@ class StateCapturer {
     // Submit buttons and primary buttons
     document.querySelectorAll('button[type="submit"], input[type="submit"], button.primary, button.btn-primary, [role="button"]').forEach(el => {
       if (!this.isVisible(el)) return;
-      const text = (el.textContent?.trim() || el.value || '').substring(0, 60);
+      const text = (reader.text(el).trim() || reader.fieldValue(el) || '').substring(0, 60);
       if (!text) return;
       actions.push({
         type: 'submit',
@@ -522,7 +499,7 @@ class StateCapturer {
     // Regular buttons (non-submit)
     document.querySelectorAll('button:not([type="submit"])').forEach(el => {
       if (!this.isVisible(el)) return;
-      const text = (el.textContent?.trim() || '').substring(0, 60);
+      const text = reader.text(el).trim().substring(0, 60);
       if (!text || text.length < 2) return;
       actions.push({
         type: 'button',
@@ -535,7 +512,7 @@ class StateCapturer {
     // Navigation links (in nav elements)
     document.querySelectorAll('nav a[href]').forEach(el => {
       if (!this.isVisible(el)) return;
-      const text = (el.textContent?.trim() || '').substring(0, 60);
+      const text = reader.text(el).trim().substring(0, 60);
       if (!text) return;
       actions.push({
         type: 'nav_link',
@@ -578,7 +555,7 @@ class StateCapturer {
    * @param {number} maxGroups - max groups to return
    * @returns {Array}
    */
-  _findRepeatedRegions(maxGroups = 5) {
+  _findRepeatedRegions(maxGroups, reader) {
     const { escapeCSS } = globalThis.CoBrowserXPathUtils;
     const candidates = new Map(); // "parent_selector|tag.class" → {selector, count, sample}
 
@@ -605,17 +582,15 @@ class StateCapturer {
         for (const [sig, group] of groups) {
           if (group.elements.length < 3) continue;
 
-          const first = group.elements[0];
           const containerSelector = this.buildSelector(container);
           const key = `${containerSelector}|${sig}`;
 
           if (!candidates.has(key)) {
-            const sampleText = first.textContent.trim().substring(0, 80);
             candidates.set(key, {
               selector: `${containerSelector} > ${sig}`,
               item_selector: sig,
               count: group.elements.length,
-              sample_text: sampleText
+              first: group.elements[0]
             });
           }
         }
@@ -625,7 +600,9 @@ class StateCapturer {
     // Sort by count descending, return top N
     return Array.from(candidates.values())
       .sort((a, b) => b.count - a.count)
-      .slice(0, maxGroups);
+      .slice(0, maxGroups)
+      .map(({ first, ...region }) => reader ?
+        { ...region, sample_text: reader.text(first).trim().substring(0, 80) } : region);
   }
 
   /**
@@ -652,23 +629,25 @@ class StateCapturer {
       return { success: false, error: `${xpath ? 'XPath' : 'Selector'} '${xpath || selector}' not found` };
     }
 
+    const reader = new globalThis.CoBrowserContentReader();
+    const text = reader.text(root);
     const result = {
       success: true,
       selector: selector || xpath,
       tag: root.tagName.toLowerCase(),
-      chars: root.textContent.length
+      chars: text.length
     };
 
     // Declarative extraction mode
     if (fields && typeof fields === 'object') {
-      result.items = this._extractFields(root, fields, limit);
+      result.items = this._extractFields(root, fields, limit, reader);
       result.item_count = result.items.length;
-      return result;
+      return reader.reply(result);
     }
 
     // Standard section mode: text + interactive elements + links
-    result.text = root.textContent.trim().substring(0, maxChars);
-    if (root.textContent.length > maxChars) {
+    result.text = text.trim().substring(0, maxChars);
+    if (text.length > maxChars) {
       result.text_truncated = true;
     }
 
@@ -683,11 +662,10 @@ class StateCapturer {
         text: (el.placeholder || el.getAttribute('aria-label') || el.name || '').substring(0, 60)
       };
       if (el.tagName === 'SELECT') {
-        info.options = Array.from(el.options).slice(0, 10).map(o => o.text.substring(0, 40));
+        info.options = Array.from(el.options).slice(0, 10).map(opt => reader.optionText(opt).substring(0, 40));
       }
-      if (el.value && el.type !== 'password') {
-        info.value = el.value.substring(0, 60);
-      }
+      const value = reader.fieldValue(el);
+      if (value) info.value = value.substring(0, 60);
       result.inputs.push(info);
     });
 
@@ -695,7 +673,7 @@ class StateCapturer {
     root.querySelectorAll('button, input[type="button"], input[type="submit"], [role="button"]').forEach(el => {
       if (!this.isVisible(el)) return;
       result.buttons.push({
-        text: (el.textContent?.trim() || el.value || '').substring(0, 60),
+        text: (reader.text(el).trim() || reader.fieldValue(el) || '').substring(0, 60),
         type: el.type || 'button',
         xpath: this.buildXPath(el)
       });
@@ -705,7 +683,7 @@ class StateCapturer {
     root.querySelectorAll('a[href]').forEach(el => {
       if (!this.isVisible(el)) return;
       result.links.push({
-        text: (el.textContent?.trim() || '').substring(0, 60),
+        text: reader.text(el).trim().substring(0, 60),
         href: el.href,
         xpath: this.buildXPath(el)
       });
@@ -716,7 +694,7 @@ class StateCapturer {
     result.buttons = result.buttons.slice(0, 20);
     result.links = result.links.slice(0, 30);
 
-    return result;
+    return reader.reply(result);
   }
 
   /**
@@ -727,7 +705,7 @@ class StateCapturer {
    * @param {number} limit
    * @returns {Array}
    */
-  _extractFields(root, fieldMap, limit = 25) {
+  _extractFields(root, fieldMap, limit, reader) {
     // Find the first field's selector to identify repeating items
     const fieldEntries = Object.entries(fieldMap);
     if (fieldEntries.length === 0) return [];
@@ -778,9 +756,11 @@ class StateCapturer {
         const el = itemRoot.querySelector(sel);
         if (el) {
           if (attr) {
-            item[label] = (el.getAttribute(attr) || '').substring(0, 200);
+            const value = el.getAttribute(attr);
+            const output = attr.toLowerCase() === 'value' ? reader.fieldValue(el, value) : value;
+            item[label] = (output || '').substring(0, 200);
           } else {
-            item[label] = (el.textContent?.trim() || '').substring(0, 200);
+            item[label] = reader.text(el).trim().substring(0, 200);
           }
         } else {
           item[label] = null;
@@ -802,6 +782,7 @@ class StateCapturer {
    * @returns {object}
    */
   captureState(options = {}) {
+    const reader = new globalThis.CoBrowserContentReader({ reportExcludedText: false });
     const state = {
       metadata: this.getMetadata(),
       security: this.getSecurityInfo()
@@ -810,14 +791,14 @@ class StateCapturer {
     if (options.includeDOM !== false) {
       state.dom = this.getCleanedDOM({
         maxLength: options.maxDOMLength || 100000
-      });
+      }, reader);
     }
 
     if (options.includeElements !== false) {
-      state.elements = this.getInteractiveElements();
+      state.elements = this.getInteractiveElements(reader);
     }
 
-    return state;
+    return reader.reply(state);
   }
 }
 

@@ -2,6 +2,10 @@
  * Jest test setup for Co-Browser extension
  */
 
+const fs = require('fs');
+const path = require('path');
+eval(fs.readFileSync(path.join(__dirname, '../content/visible-content.js'), 'utf-8'));
+
 // Mock browser APIs (Firefox WebExtension APIs)
 global.browser = {
   runtime: {

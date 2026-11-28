@@ -13,9 +13,9 @@ Configure in Claude Code's MCP settings to use this server.
 
 import asyncio
 import json
-import httpx
-from typing import Any
+from typing import Any, Protocol
 
+import httpx
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import (
@@ -31,6 +31,16 @@ COBROWSER_SERVICE_URL = "http://localhost:8677"
 
 # Create MCP server
 server = Server("cobrowser")
+
+
+# Browser command payloads and results depend on the command type.
+CommandData = dict[str, Any]
+
+
+class CommandSender(Protocol):
+    async def __call__(
+        self, command_type: str, payload: CommandData, *, wait_for_result: bool = True,
+    ) -> CommandData: ...
 
 
 async def get_active_session() -> str | None:
@@ -50,11 +60,11 @@ async def get_active_session() -> str | None:
 
 async def send_command(
     command_type: str,
-    payload: dict,
+    payload: CommandData,
     wait_for_result: bool = True,
     tab_id: int | None = None,
     agent_id: str | None = None,
-) -> dict:
+) -> CommandData:
     """Send a command to the cobrowser service.
 
     tab_id: if provided, routes the command to that specific browser tab.
@@ -190,10 +200,37 @@ def format_result(result: dict, success_msg: str) -> list[TextContent] | CallToo
 @server.call_tool()
 async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] | CallToolResult:
     """Execute a browser automation tool."""
+    withheld = False
 
-    # Extract optional tab routing params common to all action tools
-    _tab_id: int | None = arguments.get("tab_id")
-    _agent_id: str | None = arguments.get("agent_id")
+    async def send(
+        command_type: str, payload: CommandData, *, wait_for_result: bool = True,
+    ) -> CommandData:
+        nonlocal withheld
+        browsing = command_type.startswith("command.") and not command_type.startswith("command.native")
+        result = await send_command(
+            command_type, payload, wait_for_result,
+            tab_id=arguments.get("tab_id") if browsing else None,
+            agent_id=arguments.get("agent_id") if browsing else None,
+        )
+        data = result.get("result")
+        if command_type != "command.getState" and isinstance(data, dict):
+            withheld |= data.get("withheld") is True
+        return result
+
+    reply = await _dispatch_tool(name, arguments, send)
+    if withheld:
+        blocks = reply.content if isinstance(reply, CallToolResult) else reply
+        for block in blocks:
+            if isinstance(block, TextContent):
+                header, separator, body = block.text.partition("\n\nResult: ")
+                block.text = f"{header}\n\nContent withheld.{separator}{body}"
+                break
+    return reply
+
+
+async def _dispatch_tool(
+    name: str, arguments: CommandData, send: CommandSender,
+) -> list[TextContent] | CallToolResult:
 
     if name == "cobrowser_navigate":
         url = arguments.get("url")
@@ -201,7 +238,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
             return [TextContent(type="text", text="Error: URL is required")]
 
         delay = arguments.get("delay", 0)
-        result = await send_command("command.navigate", {"url": url}, tab_id=_tab_id, agent_id=_agent_id)
+        result = await send("command.navigate", {"url": url})
         if delay and delay > 0:
             delay = min(float(delay), 30.0)
             await asyncio.sleep(delay)
@@ -228,7 +265,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
             payload["x"] = x
             payload["y"] = y
 
-        result = await send_command("command.click", payload, tab_id=_tab_id, agent_id=_agent_id)
+        result = await send("command.click", payload)
         opened = result.get("result", {})
         if result.get("success") and isinstance(opened, dict) and opened.get("new_tab"):
             return format_result(result, f"Opened new tab {opened['tab_id']} at {opened['url']}")
@@ -255,7 +292,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
             payload["x"] = x
             payload["y"] = y
 
-        result = await send_command("command.doubleclick", payload, tab_id=_tab_id, agent_id=_agent_id)
+        result = await send("command.doubleclick", payload)
         target = selector or xpath or f"({x}, {y})"
         return format_result(result, f"Double-clicked element: {target}")
 
@@ -277,7 +314,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
             payload["x"] = x
             payload["y"] = y
 
-        result = await send_command("command.rightclick", payload, tab_id=_tab_id, agent_id=_agent_id)
+        result = await send("command.rightclick", payload)
         target = selector or xpath or f"({x}, {y})"
         return format_result(result, f"Right-clicked element: {target}")
 
@@ -294,7 +331,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         if arguments.get("targetY") is not None:
             payload["targetY"] = arguments["targetY"]
 
-        result = await send_command("command.drag", payload, tab_id=_tab_id, agent_id=_agent_id)
+        result = await send("command.drag", payload)
         target_desc = arguments.get("targetSelector") or f"({arguments.get('targetX')}, {arguments.get('targetY')})"
         return format_result(result, f"Dragged {selector} to {target_desc}")
 
@@ -318,7 +355,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         if index is not None:
             payload["index"] = index
 
-        result = await send_command("command.type", payload, tab_id=_tab_id, agent_id=_agent_id)
+        result = await send("command.type", payload)
         target = selector or xpath
         if index is not None:
             target += f"[{index}]"
@@ -339,7 +376,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         if index is not None:
             payload["index"] = index
 
-        result = await send_command("command.read", payload, tab_id=_tab_id, agent_id=_agent_id)
+        result = await send("command.read", payload)
         target = selector or xpath
         if index is not None:
             target += f"[{index}]"
@@ -363,7 +400,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         if xpath:
             payload["xpath"] = xpath
 
-        result = await send_command("command.queryAll", payload, tab_id=_tab_id, agent_id=_agent_id)
+        result = await send("command.queryAll", payload)
 
         data = result.get("result", result)
         if result.get("success") and data.get("success", True):
@@ -411,17 +448,17 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         direction = arguments.get("direction", "down")
         amount = arguments.get("amount", 300)
 
-        result = await send_command("command.scroll", {
+        result = await send("command.scroll", {
             "direction": direction,
             "amount": amount
-        }, tab_id=_tab_id, agent_id=_agent_id)
+        })
         delta = result.get("result", {}).get("deltaY", 0)
         return format_result(result, f"Scrolled {direction} by {abs(delta)}px")
 
     elif name == "cobrowser_page_identity":
-        result = await send_command("command.getIdentity", {})
-        if result.get("success") and result.get("result"):
-            info = result["result"]
+        result = await send("command.getIdentity", {})
+        info = result.get("result", {})
+        if result.get("success") and info and info.get("success", True):
             lines = []
             lines.append(f"Page: {info.get('title', 'unknown')}")
             lines.append(f"URL: {info.get('url', 'unknown')}")
@@ -448,7 +485,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         return format_result(result, "Got page identity")
 
     elif name == "cobrowser_page_structure":
-        result = await send_command("command.getStructure", {})
+        result = await send("command.getStructure", {})
         info = result.get("result", {})
         if result.get("success") and info and info.get("success", True):
             lines = []
@@ -518,7 +555,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         if "limit" in arguments:
             payload["limit"] = arguments["limit"]
 
-        result = await send_command("command.getSection", payload)
+        result = await send("command.getSection", payload)
         info = result.get("result", {})
         if result.get("success") and info and info.get("success", True):
             lines = [f"Section: {selector or xpath} ({info.get('tag', '?')}, {info.get('chars', 0):,} chars)"]
@@ -569,7 +606,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
             return [TextContent(type="text", text="Error: selector is required")]
 
         max_chars = arguments.get("max_chars", 5000)
-        result = await send_command("command.read", {"selector": selector, "property": "html"})
+        result = await send("command.read", {"selector": selector, "property": "html"})
         data = result.get("result", {})
         if result.get("success") and data and data.get("success", True):
             html = data.get("value", "")
@@ -581,9 +618,9 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
 
     elif name == "cobrowser_get_page_info":
         # Deprecated — backwards compatibility
-        result = await send_command("command.getState", {}, tab_id=_tab_id, agent_id=_agent_id)
-        if result.get("success") and result.get("result"):
-            info = result["result"]
+        result = await send("command.getState", {})
+        info = result.get("result", {})
+        if result.get("success") and info and info.get("success", True):
             metadata = info.get("metadata", {})
             url = metadata.get("url", "unknown")
             title = metadata.get("title", "unknown")
@@ -591,7 +628,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         return format_result(result, "Got page info")
 
     elif name == "cobrowser_screenshot":
-        result = await send_command("command.screenshot", {}, tab_id=_tab_id, agent_id=_agent_id)
+        result = await send("command.screenshot", {})
         data = result.get("result", {})
         if result.get("success") and isinstance(data, dict) and data.get("success"):
             return CallToolResult.model_validate(screenshot_result(data))
@@ -601,7 +638,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         reason = arguments.get("reason", "other")
         message = arguments.get("message", "Human assistance needed")
 
-        result = await send_command("handoff.request", {
+        result = await send("handoff.request", {
             "reason": reason,
             "message": message
         }, wait_for_result=False)  # Handoff is fire-and-forget
@@ -659,7 +696,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         if index is not None:
             payload["index"] = index
 
-        result = await send_command("command.nativeClick", payload)
+        result = await send("command.nativeClick", payload)
         target = selector or xpath
         if index is not None:
             target += f"[{index}]"
@@ -681,7 +718,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         if index is not None:
             payload["index"] = index
 
-        result = await send_command("command.nativeMove", payload)
+        result = await send("command.nativeMove", payload)
         target = selector or xpath
         if index is not None:
             target += f"[{index}]"
@@ -692,7 +729,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         if not text:
             return [TextContent(type="text", text="Error: text is required")]
 
-        result = await send_command("command.nativeType", {"text": text})
+        result = await send("command.nativeType", {"text": text})
         preview = text[:30] + "..." if len(text) > 30 else text
         return format_result(result, f"Typed (native): {preview}")
 
@@ -701,17 +738,17 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         if not keys:
             return [TextContent(type="text", text="Error: keys array is required")]
 
-        result = await send_command("command.nativeHotkey", {"keys": keys})
+        result = await send("command.nativeHotkey", {"keys": keys})
         return format_result(result, f"Pressed hotkey: {'+'.join(keys)}")
 
     elif name == "cobrowser_native_scroll":
         clicks = arguments.get("clicks", -3)
-        result = await send_command("command.nativeScroll", {"clicks": clicks})
+        result = await send("command.nativeScroll", {"clicks": clicks})
         direction = "up" if clicks > 0 else "down"
         return format_result(result, f"Scrolled {direction} by {abs(clicks)} clicks")
 
     elif name == "cobrowser_tab_list":
-        result = await send_command("tab.list", {})
+        result = await send("tab.list", {})
         if result.get("success"):
             inner = result.get("result", {})
             if not inner.get("success", True):
@@ -733,7 +770,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         payload = {}
         if url:
             payload["url"] = url
-        result = await send_command("tab.new", payload)
+        result = await send("tab.new", payload)
         if result.get("success"):
             inner = result.get("result", {})
             if not inner.get("success", True):
@@ -747,7 +784,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         tab_id = arguments.get("tab_id")
         if tab_id is None:
             return [TextContent(type="text", text="Error: tab_id is required")]
-        result = await send_command("tab.close", {"tab_id": tab_id})
+        result = await send("tab.close", {"tab_id": tab_id})
         if result.get("success"):
             inner = result.get("result", {})
             if not inner.get("success", True):
@@ -763,7 +800,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         payload = {"tab_id": tab_id}
         if agent_id:
             payload["agent_id"] = agent_id
-        result = await send_command("tab.claim", payload)
+        result = await send("tab.claim", payload)
         if result.get("success"):
             inner = result.get("result", {})
             if not inner.get("success", True):
@@ -775,7 +812,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         tab_id = arguments.get("tab_id")
         if tab_id is None:
             return [TextContent(type="text", text="Error: tab_id is required")]
-        result = await send_command("tab.release", {"tab_id": tab_id})
+        result = await send("tab.release", {"tab_id": tab_id})
         if result.get("success"):
             inner = result.get("result", {})
             if not inner.get("success", True):

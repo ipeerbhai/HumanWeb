@@ -1216,39 +1216,11 @@ class ActionExecutor {
       }
 
       const property = options.property || 'text';
-      let value;
-
-      switch (property) {
-        case 'text':
-          value = element.textContent;
-          break;
-
-        case 'html':
-          value = element.innerHTML;
-          break;
-
-        case 'value':
-          // Redact password fields
-          if (this.isPasswordField(element)) {
-            value = '[REDACTED]';
-          } else {
-            value = element.value;
-          }
-          break;
-
-        default:
-          // Get attribute
-          value = element.getAttribute(property);
-          if (value === null) {
-            value = element[property];
-          }
-          break;
-      }
-
-      return {
-        success: true,
-        value: value
-      };
+      const reader = new globalThis.CoBrowserContentReader();
+      const name = property === 'text' ? 'textContent' : property === 'html' ? 'innerHTML' : property;
+      const value = reader.property(element, name, () => property === 'value' ? element.value :
+        (element.getAttribute?.(property) ?? element[property]), this.isPasswordField(element));
+      return reader.reply({ success: true, value });
     } catch (error) {
       return {
         success: false,
@@ -1271,6 +1243,7 @@ class ActionExecutor {
       const attributes = options.attributes || ['id', 'class', 'name', 'type', 'href', 'value'];
       const isTop = window === window.top;
       const qualify = options.frameLocal && !isTop;
+      const reader = new globalThis.CoBrowserContentReader();
 
       let iframeScopedCount = 0;
 
@@ -1278,18 +1251,14 @@ class ActionExecutor {
         const info = {
           index,
           tagName: el.tagName.toLowerCase(),
-          text: (el.textContent || '').trim().substring(0, 100),  // First 100 chars
+          text: reader.text(el).trim().substring(0, 100),  // First 100 chars
         };
 
         // Add requested attributes
+        const restrictValue = this.isPasswordField(el);
         for (const attr of attributes) {
-          if (attr === 'value' && this.isPasswordField(el)) {
-            info[attr] = '[REDACTED]';
-          } else if (el.hasAttribute && el.hasAttribute(attr)) {
-            info[attr] = el.getAttribute(attr);
-          } else if (el[attr] !== undefined && typeof el[attr] !== 'function') {
-            info[attr] = String(el[attr]);
-          }
+          const value = reader.property(el, attr, () => el.getAttribute(attr) ?? el[attr], restrictValue);
+          if (value !== undefined && typeof value !== 'function') info[attr] = String(value);
         }
 
         // Generate a unique selector for this element
@@ -1318,7 +1287,7 @@ class ActionExecutor {
       if (!options.frameLocal || isTop) {
         legacyTotal = options.selector ? document.querySelectorAll(options.selector).length : elements.length;
       }
-      return {
+      return reader.reply({
         success: true,
         count: elements.length,
         total: options.frameLocal ? rows.length : legacyTotal,
@@ -1326,7 +1295,7 @@ class ActionExecutor {
         ...(options.frameLocal && isTop && { legacy_total: legacyTotal }),
         elements: elementInfos,
         iframe_scoped: iframeScopedCount
-      };
+      });
     } catch (error) {
       return {
         success: false,
@@ -1467,9 +1436,9 @@ class ActionExecutor {
       const sel = this.generateSelector(el);
       if (seen.has(sel)) return;
       seen.add(sel);
-      const rawText = (el.textContent || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').trim();
-      const text = rawText.length > 60 ? rawText.substring(0, 57) + '...' : rawText;
-      suggestions.push({ selector: sel, text, tag: el.tagName.toLowerCase() });
+      const reader = new globalThis.CoBrowserContentReader();
+      const text = this._suggestionText(el, reader, el.getAttribute('placeholder'));
+      suggestions.push(reader.reply({ selector: sel, text, tag: el.tagName.toLowerCase() }));
     };
 
     try {
@@ -1576,7 +1545,8 @@ class ActionExecutor {
    * @returns {object} {success: false, error, match_count, suggestions, hint}
    */
   buildNotFoundResponse(selector, actionLabel) {
-    const suggestions = this.findSuggestions(selector);
+    const candidates = this.findSuggestions(selector);
+    const suggestions = candidates.map(({ withheld, ...suggestion }) => suggestion);
     const hint = suggestions.length > 0
       ? `${suggestions.length} similar element${suggestions.length > 1 ? 's' : ''} found. Try one of the suggested selectors.`
       : 'No similar elements found. Check the selector or use cobrowser_get_page_info to inspect the page.';
@@ -1585,7 +1555,8 @@ class ActionExecutor {
       error: `Selector '${selector}' not found`,
       match_count: 0,
       suggestions,
-      hint
+      hint,
+      ...(candidates.some(candidate => candidate.withheld) && { withheld: true })
     };
   }
 
@@ -1598,19 +1569,25 @@ class ActionExecutor {
    * @returns {object} {success: false, error, match_count, suggestions, hint}
    */
   buildAmbiguousResponse(selector, matches) {
+    const reader = new globalThis.CoBrowserContentReader();
     const suggestions = Array.from(matches).slice(0, 3).map((el, idx) => {
       const sel = this.generateSelector(el);
-      const rawText = (el.textContent || el.value || el.getAttribute('aria-label') || '').trim();
-      const text = rawText.length > 60 ? rawText.substring(0, 57) + '...' : rawText;
+      const text = this._suggestionText(el, reader);
       return { selector: sel, text, tag: el.tagName.toLowerCase(), index: idx };
     });
-    return {
+    return reader.reply({
       success: false,
       error: `Selector '${selector}' matched ${matches.length} elements — ambiguous`,
       match_count: matches.length,
       suggestions,
       hint: 'Multiple matches. Use a more specific selector or add distinguishing text.'
-    };
+    });
+  }
+
+  _suggestionText(element, reader, fallback = '') {
+    const text = (reader.text(element) || reader.fieldValue(element) ||
+      element.getAttribute('aria-label') || fallback || '').trim();
+    return text.length > 60 ? text.substring(0, 57) + '...' : text;
   }
 
   /**

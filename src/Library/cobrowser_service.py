@@ -1392,6 +1392,8 @@ async def handle_mcp_tools_call(
         inner = result.get("result")
         if name == "cobrowser_screenshot" and result.get("success") and isinstance(inner, dict) and inner.get("success"):
             return dict(screenshot_result(inner))
+        if isinstance(inner, dict) and inner.get("withheld") is True:
+            result["notice"] = "Content withheld."
         return {
             "content": [{
                 "type": "text",
