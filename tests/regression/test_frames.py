@@ -129,3 +129,43 @@ def test_scroll_moves_content_container(
             lambda browser: browser.execute_script("return document.querySelector('main').scrollTop") > 0,
             "The inner scrolling container stayed at scrollTop 0",
         )
+
+
+@pytest.mark.parametrize("in_frame", [False, True], ids=["top-level", "cross-origin"])
+def test_click_reports_the_new_tab(call_tool: CallTool, browser_session: BrowserSession, in_frame: bool) -> None:
+    driver = browser_session.driver
+    original_url = browser_session.outer_url if in_frame else browser_session.plain_url
+    expected_url = browser_session.plain_url if in_frame else browser_session.inner_url
+    browser_session.open_page(original_url)
+    with content_document(browser_session, in_frame):
+        link = WebDriverWait(driver, 10).until(lambda browser: browser.find_element(By.ID, "new-tab-link"))
+        assert link.get_attribute("href") == expected_url
+
+    original_tab = driver.current_window_handle
+    original_tabs = set(driver.window_handles)
+    try:
+        reply = call_tool("cobrowser_click", {"selector": "#new-tab-link"})
+        text = text_content(reply)
+        assert not reply.isError, text
+        if text.startswith("{"):
+            result = json.loads(text)["result"]
+        else:
+            _, separator, body = text.partition("\n\nResult: ")
+            assert separator, text
+            result = json.loads(body)
+        assert result.get("new_tab") is True, text
+        assert type(result.get("tab_id")) is int and result["tab_id"] > 0, text
+        assert result.get("url") == expected_url, text
+
+        new_tabs = WebDriverWait(driver, 5).until(lambda browser: set(browser.window_handles) - original_tabs)
+        assert len(new_tabs) == 1, new_tabs
+        driver.switch_to.window(next(iter(new_tabs)))
+        WebDriverWait(driver, 5).until(lambda browser: browser.current_url == expected_url)
+        driver.switch_to.window(original_tab)
+        assert driver.current_url == original_url
+        assert set(driver.window_handles) - original_tabs == new_tabs
+    finally:
+        for handle in set(driver.window_handles) - original_tabs:
+            driver.switch_to.window(handle)
+            driver.close()
+        driver.switch_to.window(original_tab)
