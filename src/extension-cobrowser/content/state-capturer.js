@@ -121,26 +121,24 @@ class StateCapturer {
    * @returns {string}
    */
   buildSelector(element) {
+    const { escapeCSS } = globalThis.CoBrowserXPathUtils;
     if (element.id) {
-      return `#${element.id}`;
+      return `#${escapeCSS(element.id)}`;
     }
 
     let path = [];
     let current = element;
 
     while (current && current !== document.body) {
-      let selector = current.tagName.toLowerCase();
+      let selector = escapeCSS(current.tagName.toLowerCase());
 
       if (current.id) {
-        selector = `#${current.id}`;
+        selector = `#${escapeCSS(current.id)}`;
         path.unshift(selector);
         break;
-      } else if (current.className && typeof current.className === 'string') {
-        const classes = current.className.trim().split(/\s+/).slice(0, 2);
-        if (classes.length > 0 && classes[0]) {
-          selector += `.${classes.join('.')}`;
-        }
       }
+      const classes = Array.from(current.classList).slice(0, 2);
+      if (classes.length) selector += `.${classes.map(escapeCSS).join('.')}`;
 
       // Add index if needed
       const siblings = current.parentElement ?
@@ -581,6 +579,7 @@ class StateCapturer {
    * @returns {Array}
    */
   _findRepeatedRegions(maxGroups = 5) {
+    const { escapeCSS } = globalThis.CoBrowserXPathUtils;
     const candidates = new Map(); // "parent_selector|tag.class" → {selector, count, sample}
 
     // Look for common repeating containers
@@ -592,10 +591,8 @@ class StateCapturer {
         // Group children by tag+class signature
         const groups = new Map();
         for (const child of container.children) {
-          const tag = child.tagName.toLowerCase();
-          const cls = typeof child.className === 'string'
-            ? child.className.trim().split(/\s+/).slice(0, 2).join('.')
-            : '';
+          const tag = escapeCSS(child.tagName.toLowerCase());
+          const cls = Array.from(child.classList).slice(0, 2).map(escapeCSS).join('.');
           const sig = cls ? `${tag}.${cls}` : tag;
 
           if (!groups.has(sig)) {

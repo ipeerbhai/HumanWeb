@@ -598,8 +598,6 @@ class ActionExecutor {
         };
       }
 
-      const newTabLink = this.findNewTabLink(element);
-
       // Scroll into view including parent overflow containers (skip for coordinate-based clicks on canvas)
       if (!isCoordinateClick) {
         this.scrollIntoViewRecursive(element, 'smooth');
@@ -615,14 +613,21 @@ class ActionExecutor {
 
       // Use element activation for selector clicks and mouse events for coordinates and canvas.
       const isCanvasElement = element instanceof HTMLCanvasElement;
+      let clickEvent;
 
       if (!isCoordinateClick && !isCanvasElement && element.click) {
-        element.click();
+        const recordClick = event => { clickEvent = event; };
+        element.addEventListener('click', recordClick, { capture: true, once: true });
+        try {
+          element.click();
+        } finally {
+          element.removeEventListener('click', recordClick, true);
+        }
 
         // For links/buttons that open popups, also try focus + keyboard
         // This can help with some sites that check for keyboard activation
-        if (element.tagName === 'A' || element.tagName === 'BUTTON' ||
-            element.getAttribute('role') === 'button' || element.getAttribute('role') === 'link') {
+        if (!clickEvent?.defaultPrevented && (element.tagName === 'A' || element.tagName === 'BUTTON' ||
+            element.getAttribute('role') === 'button' || element.getAttribute('role') === 'link')) {
           element.focus();
           element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
           element.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
@@ -658,7 +663,7 @@ class ActionExecutor {
         });
         element.dispatchEvent(mouseupEvent);
 
-        const clickEvent = new MouseEvent('click', {
+        clickEvent = new MouseEvent('click', {
           bubbles: true,
           cancelable: true,
           view: window,
@@ -669,6 +674,7 @@ class ActionExecutor {
         element.dispatchEvent(clickEvent);
       }
 
+      const newTabLink = clickEvent && !clickEvent.defaultPrevented && this.findNewTabLink(element);
       return { success: true, ...(newTabLink && { new_tab_link: newTabLink }) };
     } catch (error) {
       return {
@@ -1333,31 +1339,30 @@ class ActionExecutor {
    * @returns {string}
    */
   generateSelector(el) {
+    const { escapeCSS } = globalThis.CoBrowserXPathUtils;
     if (el.id) {
-      return `#${CSS.escape(el.id)}`;
+      return `#${escapeCSS(el.id)}`;
     }
 
-    const tag = el.tagName.toLowerCase();
+    const tag = escapeCSS(el.tagName.toLowerCase());
 
     // Build tag.class selector from meaningful classes (skip framework noise)
-    if (el.className && typeof el.className === 'string') {
-      const classes = el.className.trim().split(/\s+/).filter(c => c.length > 0 && c.length < 40);
-      if (classes.length > 0 && classes.length <= 3) {
-        const classSelector = `${tag}.${classes.join('.')}`;
-        // Only use if it's reasonably unique on the page
-        try {
-          if (document.querySelectorAll(classSelector).length <= 3) {
-            return classSelector;
-          }
-        } catch (e) { /* ignore invalid selectors */ }
-      }
+    const classes = Array.from(el.classList).filter(name => name.length < 40);
+    if (classes.length > 0 && classes.length <= 3) {
+      const classSelector = `${tag}.${classes.map(escapeCSS).join('.')}`;
+      // Only use if it's reasonably unique on the page
+      try {
+        if (document.querySelectorAll(classSelector).length <= 3) {
+          return classSelector;
+        }
+      } catch (e) { /* ignore invalid selectors */ }
     }
 
     // Try a distinguishing attribute
     for (const attr of ['name', 'type', 'aria-label', 'placeholder', 'role', 'href']) {
       const val = el.getAttribute(attr);
       if (val && val.length < 60) {
-        const attrSelector = `${tag}[${attr}="${val.replace(/"/g, '\\"')}"]`;
+        const attrSelector = `${tag}[${attr}="${escapeCSS(val)}"]`;
         try {
           if (document.querySelectorAll(attrSelector).length <= 3) {
             return attrSelector;
@@ -1373,7 +1378,7 @@ class ActionExecutor {
         child => child.tagName === el.tagName
       );
       const index = siblings.indexOf(el) + 1;
-      const parentSelector = parent.id ? `#${CSS.escape(parent.id)}` : parent.tagName.toLowerCase();
+      const parentSelector = parent.id ? `#${escapeCSS(parent.id)}` : escapeCSS(parent.tagName.toLowerCase());
       return `${parentSelector} > ${tag}:nth-of-type(${index})`;
     }
 

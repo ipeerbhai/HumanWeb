@@ -1,5 +1,5 @@
 /**
- * Shared XPath helpers for Co-Browser content scripts.
+ * Shared locator helpers for Co-Browser content scripts.
  *
  * Loaded before state-capturer.js and action-executor.js so both scripts can
  * use the same generalization heuristics without module bundling.
@@ -32,6 +32,17 @@
   const ROLE_BLOCKLIST = new Set(['generic', 'presentation', 'none']);
 
   const XPathUtils = {
+    escapeCSS(value) {
+      if (global.CSS?.escape) return global.CSS.escape(value);
+      // jsdom lacks CSS.escape. Hex escapes are valid in identifiers and quoted CSS strings.
+      return Array.from(value, (character, index) => {
+        if (character === '\0') return '\ufffd';
+        const leadingDigit = (index === 0 || (index === 1 && value[0] === '-')) && /\d/.test(character);
+        if (!leadingDigit && value !== '-' && /^[\w-]$/.test(character)) return character;
+        return '\\' + character.codePointAt(0).toString(16) + ' ';
+      }).join('');
+    },
+
     escapeAttrValue(value) {
       const val = String(value ?? '');
       if (!val.includes('"')) return `"${val}"`;

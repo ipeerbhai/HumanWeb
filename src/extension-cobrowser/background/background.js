@@ -1055,13 +1055,13 @@ async function clickWithTabResult(router, frameId, payload) {
     if (created.size === 1) {
       const [id] = created;
       const tab = await browser.tabs.get(id);
-      if (tab.url && tab.url !== 'about:blank') return opened(id, tab.url);
+      return opened(id, tab.url && tab.url !== 'about:blank' ? tab.url : link.url);
     }
     if (created.size) return failure('Firefox opened a tab but did not confirm the link destination');
     if (namedFrame || reusedNamedTab()) return result;
     if (Date.now() >= router.probeDeadline) return failure('Timed out before opening a new tab');
 
-    const tab = await browser.tabs.create({ url: link.url, openerTabId: tabId, windowId: opener.windowId, active: false });
+    const tab = await browser.tabs.create({ url: link.url, openerTabId: tabId, windowId: opener.windowId, active: true });
     return opened(tab.id, link.url);
   } catch (error) {
     return failure(`Could not open a new tab: ${error.message}`);
