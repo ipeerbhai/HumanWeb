@@ -18,7 +18,7 @@ from itertools import count
 from pathlib import Path
 from select import select
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep
 from types import FrameType
 from typing import Any
@@ -54,6 +54,8 @@ class BrowserSession:
     tab_a_url: str
     tab_b_url: str
     framed_records_url: str
+    loading_url: str
+    loading_request_entered: Event
 
     def open_page(self, url: str) -> None:
         self.driver.get(url)
@@ -249,13 +251,23 @@ def _service(root: Path, display_env: dict[str, str]) -> Iterator[tuple[int, htt
 
 
 @contextmanager
-def _site(pages: dict[str, str]) -> Iterator[str]:
+def _site(pages: dict[str, str], *, loading_request_entered: Event | None = None) -> Iterator[str]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if self.path == "/loading-response" and loading_request_entered is not None:
+                loading_request_entered.set()
+                sleep(6)
+                # The browser leaves the page before this response finishes.
+                with suppress(BrokenPipeError, ConnectionResetError):
+                    self._send_page("")
+                return
             page = pages.get(self.path)
             if page is None:
                 self.send_error(404)
                 return
+            self._send_page(page)
+
+        def _send_page(self, page: str) -> None:
             content = page.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -383,8 +395,10 @@ def browser_session() -> Iterator[BrowserSession]:
                     "/records.html": (PAGES / "records.html").read_text(),
                     "/tabA.html": (PAGES / "tabA.html").read_text(),
                     "/tabB.html": (PAGES / "tabB.html").read_text(),
+                    "/loading.html": (PAGES / "loading.html").read_text(),
                 }
-                with _site(pages) as content:
+                loading_request_entered = Event()
+                with _site(pages, loading_request_entered=loading_request_entered) as content:
                     shell_page = (PAGES / "outer.html").read_text()
                     outer = shell_page.replace("{{INNER_URL}}", f"{content}/inner")
                     framed_records = shell_page.replace("{{INNER_URL}}", f"{content}/records.html")
@@ -392,7 +406,8 @@ def browser_session() -> Iterator[BrowserSession]:
                         yield BrowserSession(driver, popup, web, env,
                                              f"{shell}/outer", f"{content}/inner", f"{content}/plain",
                                              f"{content}/records.html", f"{content}/tabA.html",
-                                             f"{content}/tabB.html", f"{shell}/framed-records")
+                                             f"{content}/tabB.html", f"{shell}/framed-records",
+                                             f"{content}/loading.html", loading_request_entered)
 
 
 @pytest.fixture(params=["http", "wrapper"])

@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Loading fixture</title>
+<main id="loading-content">Visible loading fixture content</main>
+<script>
+  function startLoadingRequest() {
+    // Leaving the page cancels the outstanding request.
+    fetch('/loading-response').catch(() => {});
+  }
+</script>
