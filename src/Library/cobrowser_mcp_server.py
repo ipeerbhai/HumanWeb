@@ -229,6 +229,9 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
             payload["y"] = y
 
         result = await send_command("command.click", payload, tab_id=_tab_id, agent_id=_agent_id)
+        opened = result.get("result", {})
+        if result.get("success") and isinstance(opened, dict) and opened.get("new_tab"):
+            return format_result(result, f"Opened new tab {opened['tab_id']} at {opened['url']}")
         target = selector or xpath or f"({x}, {y})"
         if index is not None:
             target += f"[{index}]"

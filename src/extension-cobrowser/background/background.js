@@ -928,6 +928,7 @@ const frameActions = new Set(['command.click', 'command.doubleclick', 'command.r
 const missingReceiver = Symbol('missing receiver');
 const frameTimedOut = Symbol('frame timed out');
 const hiddenFrame = Symbol('hidden frame');
+const clickQueues = new Map();
 const failure = error => ({ success: false, error });
 const pause = delay => new Promise(resolve => setTimeout(resolve, delay));
 
@@ -963,7 +964,7 @@ function frameRouter(tabId, deadline) {
     }
   }
 
-  return { send, probe, probeDeadline };
+  return { tabId, send, probe, probeDeadline };
 }
 
 async function renderedFrames(router, visibilityProbes = new Map()) {
@@ -991,6 +992,93 @@ async function renderedFrames(router, visibilityProbes = new Map()) {
 
 async function probeVisible(router, frame, type, payload) {
   return await frame.visible ? router.probe(frame.id, type, payload) : hiddenFrame;
+}
+
+async function hasNamedFrame(router, name) {
+  const tree = await router.probe(0, 'frame.tree');
+  const frameIds = [];
+  function visit({ id, children }) {
+    if (id < 0) return;
+    frameIds.push(id);
+    children.forEach(visit);
+  }
+  visit(tree?.children ? tree : { id: 0, children: [] });
+  const matches = await Promise.all(frameIds.map(id => router.probe(id, 'frame.hasNamedTarget', { name })));
+  return matches.includes(true);
+}
+
+async function clickWithTabResult(router, frameId, payload) {
+  const tabId = router.tabId;
+  const created = new Set();
+  const destinations = new Map();
+  const tabCreated = (tab) => {
+    if (tab.openerTabId !== tabId) return;
+    created.add(tab.id);
+    destinations.set(tab.id, new Set(tab.url ? [tab.url] : []));
+  };
+  const tabUpdated = (id, change, tab) => {
+    if (tab.openerTabId !== tabId && !created.has(id)) return;
+    const url = change.url ?? (change.status === 'loading' ? tab.url : null);
+    if (!url) return;
+    if (!destinations.has(id)) destinations.set(id, new Set());
+    destinations.get(id).add(url);
+  };
+  const opened = (id, url) => ({ success: true, new_tab: true, tab_id: id, url, message: 'Opened a new tab' });
+
+  try {
+    browser.tabs.onCreated.addListener(tabCreated);
+    browser.tabs.onUpdated.addListener(tabUpdated);
+    const click = await router.send(frameId, 'command.click', payload);
+    if (!click?.new_tab_link) return click;
+    const { new_tab_link: link, ...result } = click;
+    const named = link.target !== '_blank';
+    const reusedNamedTab = () => named && [...destinations].some(([id, urls]) => !created.has(id) && urls.has(link.url));
+    const observeUntil = Math.min(router.probeDeadline, Date.now() + 400);
+    for (;;) {
+      const match = [...created].find(id => destinations.get(id)?.has(link.url));
+      if (match !== undefined) {
+        const tab = await browser.tabs.get(match);
+        return opened(match, tab.url && tab.url !== 'about:blank' ? tab.url : link.url);
+      }
+      if (reusedNamedTab()) return result;
+      const remaining = observeUntil - Date.now();
+      if (remaining <= 0) break;
+      await pause(Math.min(25, remaining));
+    }
+
+    const namedFrame = named && !created.size && await hasNamedFrame(router, link.target);
+    let opener;
+    if (!created.size && !namedFrame && !reusedNamedTab()) opener = await browser.tabs.get(tabId);
+
+    // A browser-created tab may have redirected before its first URL update.
+    // Do not open a second tab while an existing candidate is still loading.
+    if (created.size === 1) {
+      const [id] = created;
+      const tab = await browser.tabs.get(id);
+      if (tab.url && tab.url !== 'about:blank') return opened(id, tab.url);
+    }
+    if (created.size) return failure('Firefox opened a tab but did not confirm the link destination');
+    if (namedFrame || reusedNamedTab()) return result;
+    if (Date.now() >= router.probeDeadline) return failure('Timed out before opening a new tab');
+
+    const tab = await browser.tabs.create({ url: link.url, openerTabId: tabId, windowId: opener.windowId, active: false });
+    return opened(tab.id, link.url);
+  } catch (error) {
+    return failure(`Could not open a new tab: ${error.message}`);
+  } finally {
+    browser.tabs.onCreated.removeListener(tabCreated);
+    browser.tabs.onUpdated.removeListener(tabUpdated);
+  }
+}
+
+function dispatchClick(router, frameId, payload) {
+  // In-flight clicks from the same opener must not claim the same browser tab event.
+  const previous = clickQueues.get(router.tabId) ?? Promise.resolve();
+  const next = previous.then(() => clickWithTabResult(router, frameId, payload)).finally(() => {
+    if (clickQueues.get(router.tabId) === next) clickQueues.delete(router.tabId);
+  });
+  clickQueues.set(router.tabId, next);
+  return next;
 }
 
 async function locatePoint(router, point, allowEmptyTop = false) {
@@ -1258,7 +1346,8 @@ async function runFrameCommand(router, type, payload) {
     }
     return { ...reply, ...metadata, ...frameReadMetadata([result]) };
   }
-  const result = await router.send(frameId, type, payload);
+  const result = type === 'command.click' ? await dispatchClick(router, frameId, payload) :
+    await router.send(frameId, type, payload);
   const reply = typeof result === 'symbol' ? failure(locator ? 'The locator frame is gone. Read the page again.' :
     'The action frame is unavailable') : qualifyLocators(result, frameId);
   return { ...reply, ...metadata, ...frameReadMetadata([result]) };

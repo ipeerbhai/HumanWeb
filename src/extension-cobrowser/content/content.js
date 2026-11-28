@@ -170,6 +170,9 @@ async function handleMessage(message, sender, sendResponse) {
         return describeFrameTree(window);
       case 'frame.hiddenChildren':
         return hiddenChildFrames();
+      case 'frame.hasNamedTarget':
+        return window.name === message.payload.name ||
+          Array.from(document.querySelectorAll('iframe[name], frame[name]')).some(frame => frame.name === message.payload.name);
       case 'frame.hitTest':
         return hitTestFrame(message.payload);
       case 'frame.validateSelector':

@@ -598,6 +598,8 @@ class ActionExecutor {
         };
       }
 
+      const newTabLink = this.findNewTabLink(element);
+
       // Scroll into view including parent overflow containers (skip for coordinate-based clicks on canvas)
       if (!isCoordinateClick) {
         this.scrollIntoViewRecursive(element, 'smooth');
@@ -611,12 +613,10 @@ class ActionExecutor {
       // Small delay to allow scroll animation
       await new Promise(resolve => setTimeout(resolve, 100));
 
-      // Use native click for standard elements (creates trusted event that can open popups)
-      // Only use synthetic events for canvas or coordinate-based clicks
+      // Use element activation for selector clicks and mouse events for coordinates and canvas.
       const isCanvasElement = element instanceof HTMLCanvasElement;
 
       if (!isCoordinateClick && !isCanvasElement && element.click) {
-        // Native click - creates trusted event (isTrusted = true)
         element.click();
 
         // For links/buttons that open popups, also try focus + keyboard
@@ -628,8 +628,6 @@ class ActionExecutor {
           element.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
         }
       } else {
-        // Synthetic events for canvas/coordinate-based clicks
-        // Note: These have isTrusted = false and can't trigger popups
         let clientX, clientY;
         if (isCoordinateClick) {
           clientX = options.x;
@@ -671,13 +669,30 @@ class ActionExecutor {
         element.dispatchEvent(clickEvent);
       }
 
-      return { success: true };
+      return { success: true, ...(newTabLink && { new_tab_link: newTabLink }) };
     } catch (error) {
       return {
         success: false,
         error: `Click failed: ${error.message}`
       };
     }
+  }
+
+  findNewTabLink(element) {
+    let anchor = element;
+    while (anchor && !anchor.matches?.('a[href]')) {
+      anchor = anchor.assignedSlot ?? anchor.parentElement ?? anchor.getRootNode().host;
+    }
+    if (!anchor || anchor.hasAttribute('download')) return null;
+
+    const target = anchor.getAttribute('target') ?? document.querySelector('base[target]')?.target;
+    if (!target || ['_self', '_parent', '_top'].includes(target.toLowerCase())) return null;
+    const rel = (anchor.getAttribute('rel') || '').toLowerCase().split(/\s+/);
+    const independent = target.toLowerCase() === '_blank' || rel.includes('noopener') || rel.includes('noreferrer');
+    return {
+      url: new URL(anchor.getAttribute('href'), anchor.baseURI).href,
+      target: independent ? '_blank' : target
+    };
   }
 
   /**
