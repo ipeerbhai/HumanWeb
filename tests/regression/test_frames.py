@@ -161,6 +161,17 @@ def test_click_reports_the_new_tab(call_tool: CallTool, browser_session: Browser
         assert len(new_tabs) == 1, new_tabs
         driver.switch_to.window(next(iter(new_tabs)))
         WebDriverWait(driver, 5).until(lambda browser: browser.current_url == expected_url)
+        actual_url = driver.current_url
+        listing = call_tool("cobrowser_tab_list", {})
+        tabs_text = text_content(listing)
+        assert not listing.isError, tabs_text
+        if tabs_text.startswith("{"):
+            tabs = [(tab["tab_id"], tab["url"]) for tab in json.loads(tabs_text)["tabs"]]
+        else:
+            tabs = [(int(identifier), url) for identifier, url in re.findall(
+                r"^  tab_id=(\d+).*\n    (.+)$", tabs_text, re.MULTILINE,
+            )]
+        assert [identifier for identifier, url in tabs if url == actual_url] == [result["tab_id"]], tabs_text
         driver.switch_to.window(original_tab)
         assert driver.current_url == original_url
         assert set(driver.window_handles) - original_tabs == new_tabs

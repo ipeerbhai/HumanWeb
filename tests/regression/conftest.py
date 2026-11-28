@@ -314,6 +314,7 @@ def _firefox(
     for argument in ("-headless", "-profile", str(profile)):
         options.add_argument(argument)
     options.set_preference("layout.css.devPixelsPerPx", "1.0")
+    options.set_preference("dom.disable_open_during_load", True)
     with (root / "geckodriver.log").open("wb") as output:
         service = FirefoxProcessGroup(
             "/snap/bin/geckodriver",
