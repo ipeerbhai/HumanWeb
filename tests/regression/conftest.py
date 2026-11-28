@@ -53,6 +53,7 @@ class BrowserSession:
     records_url: str
     tab_a_url: str
     tab_b_url: str
+    framed_records_url: str
 
     def open_page(self, url: str) -> None:
         self.driver.get(url)
@@ -384,12 +385,14 @@ def browser_session() -> Iterator[BrowserSession]:
                     "/tabB.html": (PAGES / "tabB.html").read_text(),
                 }
                 with _site(pages) as content:
-                    outer = (PAGES / "outer.html").read_text().replace("{{INNER_URL}}", f"{content}/inner")
-                    with _site({"/outer": outer}) as shell:
+                    shell_page = (PAGES / "outer.html").read_text()
+                    outer = shell_page.replace("{{INNER_URL}}", f"{content}/inner")
+                    framed_records = shell_page.replace("{{INNER_URL}}", f"{content}/records.html")
+                    with _site({"/outer": outer, "/framed-records": framed_records}) as shell:
                         yield BrowserSession(driver, popup, web, env,
                                              f"{shell}/outer", f"{content}/inner", f"{content}/plain",
                                              f"{content}/records.html", f"{content}/tabA.html",
-                                             f"{content}/tabB.html")
+                                             f"{content}/tabB.html", f"{shell}/framed-records")
 
 
 @pytest.fixture(params=["http", "wrapper"])

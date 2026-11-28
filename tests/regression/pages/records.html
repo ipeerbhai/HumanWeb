@@ -3,6 +3,13 @@
 <title>Records index</title>
 <main id="fixture-records">
   <h1>Records index</h1>
+  <style>/* Amber trellis 5203 */ #record-fields { margin: 8px 0; }</style>
+  <script>const note = 'Quartz lantern 4417'; document.documentElement.dataset.note = String(note.length);</script>
+  <div id="record-fields">
+    <div><input type="hidden" value="Copper meadow 6681"></div>
+    <div><input type="password" value="Slate harbor 7924" aria-label="Access phrase"></div>
+    <div><input type="text" value="Ordinary entry text" aria-label="Entry note"></div>
+  </div>
   <div id="records-grid">
     <table id="records-table">
       <thead>
@@ -45,12 +52,13 @@
     panel.style.cssText = 'position: fixed; z-index: 10; top: 20px; right: 20px; background: white;';
     panel.innerHTML = '<h2>Record details panel</h2><p>The selected record is Birch.</p>';
 
-    const dialog = document.createElement('dialog');
-    dialog.id = 'record-summary';
-    dialog.setAttribute('role', 'dialog');
-    dialog.setAttribute('aria-labelledby', 'record-summary-heading');
-    dialog.innerHTML = '<h2 id="record-summary-heading">Term summary dialog</h2><p>The current term is Winter.</p>';
-    document.body.append(panel, dialog);
-    dialog.show();
+    // Named "summary" so the page text holds none of the add-on's form keywords.
+    const summary = document.createElement('dialog');
+    summary.id = 'record-summary';
+    summary.setAttribute('role', 'dialog');
+    summary.setAttribute('aria-labelledby', 'record-summary-heading');
+    summary.innerHTML = '<h2 id="record-summary-heading">Term summary dialog</h2><p>The current term is Winter.</p>';
+    document.body.append(panel, summary);
+    summary.show();
   }, {once: true});
 </script>

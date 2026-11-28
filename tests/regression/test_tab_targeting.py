@@ -134,3 +134,26 @@ def test_unknown_tab_returns_clear_error(
     )
     prompt = tool != "read" or elapsed < 2
     assert (named_id or missing_tab) and prompt, message
+
+
+@pytest.mark.parametrize("tool", ["page_identity", "page_structure", "page_section", "page_html"])
+def test_page_read_targets_background_tab(call_tool: CallTool, two_tabs: TabPair, tool: str) -> None:
+    arguments: JsonObject = {"tab_id": two_tabs.back_id}
+    if tool in ("page_section", "page_html"):
+        arguments["selector"] = HEADING
+    reply = call_tool(f"cobrowser_{tool}", arguments)
+    text = text_content(reply)
+    found = [marker for marker in (TAB_A, TAB_B) if marker in text]
+    assert not reply.isError and found == [TAB_B], (
+        f"cobrowser_{tool} with tab B's id returned markers {found}: {text[:600]}"
+    )
+
+
+def test_screenshot_refuses_background_tab(call_tool: CallTool, two_tabs: TabPair) -> None:
+    reply = call_tool("cobrowser_screenshot", {"tab_id": two_tabs.back_id})
+    text = text_content(reply)
+    kinds = [block.type for block in reply.content]
+    message = f"Screenshot of tab B returned isError={reply.isError}, items {kinds}: {text[:600]}"
+    assert reply.isError, message
+    assert re.search(r"\bnot\b[^\n]*\b(?:in front|front|active|foreground)\b", text, re.IGNORECASE), message
+    assert all(block.type != "image" for block in reply.content), message
