@@ -404,7 +404,7 @@ class StateCapturer {
     const textReader = new globalThis.CoBrowserContentReader({ reportExcludedText: false });
     const addRegion = (element, kind) => {
       if (!this._isPageElement(element) || !this._isVisibleRegion(element)) return false;
-      if (!textReader.text(element, { limit: 1, trim: true, formatTables: false })) return false;
+      if (kind === 'panel' && !textReader.text(element, { limit: 1, trim: true, formatTables: false })) return false;
       const heading = element.querySelector('h1, h2, h3, h4, h5, h6, [role="heading"]');
       const label = this._getLabelledByText(element, reader) ||
         reader.text(heading, { limit: 80, trim: true }) || element.getAttribute('aria-label') || kind;
