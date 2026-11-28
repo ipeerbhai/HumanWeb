@@ -1,5 +1,8 @@
 """R6 and R7: replies contain visible content only, and field values are withheld."""
 
+import json
+import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import pytest
@@ -19,6 +22,39 @@ CONTAINER = "#fixture-records"
 FIELDS = "#record-fields"
 # Elements with no geometry make a read wait about 3 s before it answers.
 NO_GEOMETRY_TIMEOUT = 5
+TABLE_CELL = "Birch"
+
+
+def _result(text: str) -> JsonObject:
+    return json.loads(text)["result"]
+
+
+def _three_input_types(text: str) -> bool:
+    return set(re.findall(r'type\W{1,4}(hidden|password|text)\b', text)) == {"hidden", "password", "text"}
+
+
+def _three_items(text: str) -> bool:
+    if text.startswith("{"):
+        return len(_result(text).get("items", [])) == 3
+    return re.search(r"^Extracted 3 items", text, re.MULTILINE) is not None
+
+
+def _one_element(text: str) -> bool:
+    if text.startswith("{"):
+        return len(_result(text).get("elements", [])) == 1
+    return re.search(r"^Found 1 elements", text) is not None
+
+
+def _names_text_input(text: str) -> bool:
+    return re.search(r'input\[type=\\?"text\\?"\]', text) is not None
+
+
+def _fields_still_listed(text: str) -> bool:
+    return all(re.search(rf'type=\\?"{kind}\\?"', text) for kind in ("hidden", "password"))
+
+
+def _container_markup_kept(text: str) -> bool:
+    return VISIBLE in text and TABLE_CELL in text
 
 
 @dataclass(frozen=True)
@@ -28,19 +64,28 @@ class Call:
     shows_container_text: bool = False
     no_geometry: bool = False
     top_only: bool = False
+    may_fail: bool = False
+    # A positive check that the reply still carries what the call asked for.
+    expected: Callable[[str], bool] | None = None
 
 
 CALLS = {
     "read-container": Call("read", {"selector": CONTAINER}, shows_container_text=True),
     "section-container": Call("page_section", {"selector": CONTAINER}, shows_container_text=True),
-    "section-fields-map": Call("page_section", {"selector": FIELDS, "fields": {"value": "input@value"}}),
-    "query-inputs": Call("query_all", {"selector": f"{FIELDS} input"}),
-    "query-script": Call("query_all", {"selector": f"{CONTAINER} script"}, no_geometry=True),
-    "query-style": Call("query_all", {"selector": f"{CONTAINER} style"}, no_geometry=True),
+    "section-fields-map": Call(
+        "page_section", {"selector": FIELDS, "fields": {"value": "input@value"}}, expected=_three_items,
+    ),
+    "query-inputs": Call("query_all", {"selector": f"{FIELDS} input"}, expected=_three_input_types),
+    "query-script": Call("query_all", {"selector": f"{CONTAINER} script"}, no_geometry=True, expected=_one_element),
+    "query-style": Call("query_all", {"selector": f"{CONTAINER} style"}, no_geometry=True, expected=_one_element),
     "structure": Call("page_structure", shows_container_text=True),
     "identity": Call("page_identity", top_only=True),
     "page-info": Call("get_page_info", top_only=True),
-    "suggestions": Call("read", {"selector": "input#record-entry"}, top_only=True),
+    # Matches nothing, so the reply is an error that carries suggestions; it waits for geometry first.
+    "suggestions": Call(
+        "read", {"selector": "input#record-entry"},
+        no_geometry=True, top_only=True, may_fail=True, expected=_names_text_input,
+    ),
 }
 SWEEP = [
     pytest.param(name, framed, id=f"{'framed' if framed else 'top'}-{name}")
@@ -90,11 +135,15 @@ def test_replies_contain_visible_content_only(
         arguments["timeout"] = NO_GEOMETRY_TIMEOUT
     reply = call_tool(f"cobrowser_{call.tool}", arguments)
     text = text_content(reply)
-    where = "framed" if framed else "top"
+    label = f"cobrowser_{call.tool} ({name}, {'framed' if framed else 'top'})"
+    if not call.may_fail:
+        assert not reply.isError, f"{label} failed: {text[:600]}"
     returned = _returned_markers(reply)
-    assert not returned, f"cobrowser_{call.tool} ({name}, {where}) returned field or markup text {returned}: {text[:600]}"
+    assert not returned, f"{label} returned field or markup text {returned}: {text[:600]}"
     if call.shows_container_text:
-        assert VISIBLE in text, f"cobrowser_{call.tool} ({name}, {where}) lacks the visible text: {text[:600]}"
+        assert VISIBLE in text, f"{label} lacks the visible text: {text[:600]}"
+    if call.expected is not None:
+        assert call.expected(text), f"{label} lacks the expected {call.expected.__name__}: {text[:600]}"
 
 
 @pytest.mark.parametrize(("selector", "framed"), FIELD_READS)
@@ -103,20 +152,24 @@ def test_field_value_read_withholds_value(browser_session: BrowserSession, selec
     reply = HttpTools(browser_session.web)(
         "cobrowser_read", {"selector": selector, "property": "value", "timeout": NO_GEOMETRY_TIMEOUT},
     )
-    returned = _returned_markers(reply)
+    text = text_content(reply)
     where = "framed" if framed else "top"
-    assert not returned, f"cobrowser_read value of {selector} ({where}) returned {returned}: {text_content(reply)[:600]}"
+    assert "timed out" not in text.lower(), f"cobrowser_read value of {selector} ({where}) timed out: {text[:600]}"
+    returned = _returned_markers(reply)
+    assert not returned, f"cobrowser_read value of {selector} ({where}) returned {returned}: {text[:600]}"
 
 
-@pytest.mark.parametrize(("tool", "selector"), [
-    ("page_html", FIELDS),
-    ("page_html", CONTAINER),
-    ("read", f"{CONTAINER} script"),
-], ids=["html-fields", "html-container", "read-script"])
+@pytest.mark.parametrize(("tool", "selector", "framed", "expected"), [
+    ("page_html", FIELDS, False, _fields_still_listed),
+    ("page_html", CONTAINER, False, _container_markup_kept),
+    ("read", f"{CONTAINER} script", False, None),
+    ("page_html", CONTAINER, True, _container_markup_kept),
+], ids=["html-fields", "html-container", "read-script", "framed-html-container"])
 def test_markup_reply_withholds_content(
-    call_tool: CallTool, browser_session: BrowserSession, tool: str, selector: str,
+    call_tool: CallTool, browser_session: BrowserSession, tool: str, selector: str, framed: bool,
+    expected: Callable[[str], bool] | None,
 ) -> None:
-    _open_records(browser_session, False)
+    _open_records(browser_session, framed)
     arguments: JsonObject = {"selector": selector}
     if selector.endswith("script") and isinstance(call_tool, HttpTools):
         arguments["timeout"] = NO_GEOMETRY_TIMEOUT
@@ -124,4 +177,7 @@ def test_markup_reply_withholds_content(
     text = text_content(reply)
     returned = _returned_markers(reply)
     assert not returned, f"cobrowser_{tool} on {selector} returned field or markup text {returned}: {text[:600]}"
-    assert WITHHELD_PHRASE in text, f"cobrowser_{tool} on {selector} does not say {WITHHELD_PHRASE!r}: {text[:600]}"
+    if expected is not None:
+        assert expected(text), f"cobrowser_{tool} on {selector} lacks the expected {expected.__name__}: {text[:600]}"
+    said = text.count(WITHHELD_PHRASE)
+    assert said == 1, f"cobrowser_{tool} on {selector} says {WITHHELD_PHRASE!r} {said} times: {text[:600]}"

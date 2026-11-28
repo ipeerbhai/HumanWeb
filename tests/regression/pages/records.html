@@ -25,6 +25,7 @@
   <div id="records-filler"></div>
   <button type="button" id="open-record-details">Show record details</button>
 </main>
+<dialog id="record-summary" role="dialog" aria-labelledby="record-summary-heading" style="display: none"><h2 id="record-summary-heading">Term summary dialog</h2><p>The current term is Winter.</p></dialog>
 <script>
   const filler = document.querySelector('#records-filler');
   for (let index = 1; index <= 21; index += 1) {
@@ -53,12 +54,9 @@
     panel.innerHTML = '<h2>Record details panel</h2><p>The selected record is Birch.</p>';
 
     // Named "summary" so the page text holds none of the add-on's form keywords.
-    const summary = document.createElement('dialog');
-    summary.id = 'record-summary';
-    summary.setAttribute('role', 'dialog');
-    summary.setAttribute('aria-labelledby', 'record-summary-heading');
-    summary.innerHTML = '<h2 id="record-summary-heading">Term summary dialog</h2><p>The current term is Winter.</p>';
-    document.body.append(panel, summary);
+    const summary = document.querySelector('#record-summary');
+    document.body.append(panel);
+    summary.style.display = '';
     summary.show();
   }, {once: true});
 </script>

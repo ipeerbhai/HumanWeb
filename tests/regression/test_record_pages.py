@@ -32,12 +32,12 @@ def test_table_text_preserves_rows_and_cells(
 
     if isinstance(call_tool, HttpTools):
         table_text = json.loads(text)["result"][key]
-    elif tool == "page_section":
-        _, separator, table_text = text.partition("\n\nText:\n")
-        assert separator, text
     else:
         assert "\n\nResult: " not in text, f"Expected readable table text, got a JSON dump: {text}"
-        table_text = text.removeprefix(f"Text content from {selector}:\n\n")
+        # The wrapper's heading wording is not specified; the table starts at the header row's line.
+        lines = text.splitlines()
+        start = next((number for number, line in enumerate(lines) if TABLE[0][0] in line), len(lines))
+        table_text = "\n".join(lines[start:])
 
     rows = tuple(
         tuple(cell.strip() for cell in re.split(r"\t| \| ", line))
@@ -56,7 +56,7 @@ def _region_selectors(structure: str, heading: str) -> list[str]:
             for entry in group:
                 if isinstance(entry, dict) and entry.get("selector"):
                     labels = (entry.get(key) for key in ("label", "text", "heading", "title"))
-                    if heading in labels:
+                    if any(isinstance(label, str) and heading in label for label in labels):
                         selectors.append(entry["selector"])
         return selectors
 
@@ -74,7 +74,8 @@ def test_structure_locates_open_region(
     browser_session.open_page(browser_session.records_url)
     driver = browser_session.driver
     fixture_selector, heading, detail = region
-    assert not driver.find_elements(By.CSS_SELECTOR, fixture_selector)
+    # The panel is created by the click; the dialog is in the document but not displayed.
+    assert not any(element.is_displayed() for element in driver.find_elements(By.CSS_SELECTOR, fixture_selector))
     before = call_tool("cobrowser_page_structure", {})
     before_text = text_content(before)
     assert not before.isError and heading not in before_text, before_text
