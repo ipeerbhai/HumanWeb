@@ -406,6 +406,7 @@ class StateCapturer {
 
     const seen = new Set();
     const landmarks = [];
+    const countReader = new globalThis.CoBrowserContentReader({ reportExcludedText: false });
 
     for (const sel of selectors) {
       document.querySelectorAll(sel).forEach(el => {
@@ -423,7 +424,7 @@ class StateCapturer {
           tag,
           role: role || null,
           label: label.substring(0, 80),
-          chars: reader.text(el).length,
+          chars: countReader.text(el).length,
           children: el.children.length,
           selector: this.buildSelector(el)
         });
@@ -442,7 +443,7 @@ class StateCapturer {
     const id = el.getAttribute('aria-labelledby');
     if (!id) return null;
     const ref = document.getElementById(id);
-    return ref ? reader.text(ref).trim().substring(0, 80) : null;
+    return ref ? reader.text(ref, { limit: 80, trim: true }) : null;
   }
 
   /**
@@ -453,12 +454,12 @@ class StateCapturer {
     const headings = [];
     document.querySelectorAll('h1, h2, h3, h4, h5, h6').forEach(el => {
       if (!this.isVisible(el)) return;
-      const text = reader.text(el).trim();
+      const text = reader.text(el, { limit: 80, trim: true });
       if (!text) return;
 
       headings.push({
         level: parseInt(el.tagName[1]),
-        text: text.substring(0, 80),
+        text,
         selector: this.buildSelector(el)
       });
     });
@@ -486,7 +487,7 @@ class StateCapturer {
     // Submit buttons and primary buttons
     document.querySelectorAll('button[type="submit"], input[type="submit"], button.primary, button.btn-primary, [role="button"]').forEach(el => {
       if (!this.isVisible(el)) return;
-      const text = (reader.text(el).trim() || reader.fieldValue(el) || '').substring(0, 60);
+      const text = reader.text(el, { limit: 60, trim: true }) || (reader.fieldValue(el) || '').substring(0, 60);
       if (!text) return;
       actions.push({
         type: 'submit',
@@ -499,7 +500,7 @@ class StateCapturer {
     // Regular buttons (non-submit)
     document.querySelectorAll('button:not([type="submit"])').forEach(el => {
       if (!this.isVisible(el)) return;
-      const text = reader.text(el).trim().substring(0, 60);
+      const text = reader.text(el, { limit: 60, trim: true });
       if (!text || text.length < 2) return;
       actions.push({
         type: 'button',
@@ -512,7 +513,7 @@ class StateCapturer {
     // Navigation links (in nav elements)
     document.querySelectorAll('nav a[href]').forEach(el => {
       if (!this.isVisible(el)) return;
-      const text = reader.text(el).trim().substring(0, 60);
+      const text = reader.text(el, { limit: 60, trim: true });
       if (!text) return;
       actions.push({
         type: 'nav_link',
@@ -602,7 +603,7 @@ class StateCapturer {
       .sort((a, b) => b.count - a.count)
       .slice(0, maxGroups)
       .map(({ first, ...region }) => reader ?
-        { ...region, sample_text: reader.text(first).trim().substring(0, 80) } : region);
+        { ...region, sample_text: reader.text(first, { limit: 80, trim: true }) } : region);
   }
 
   /**
@@ -630,12 +631,12 @@ class StateCapturer {
     }
 
     const reader = new globalThis.CoBrowserContentReader();
-    const text = reader.text(root);
+    const countReader = new globalThis.CoBrowserContentReader({ reportExcludedText: false });
     const result = {
       success: true,
       selector: selector || xpath,
       tag: root.tagName.toLowerCase(),
-      chars: text.length
+      chars: countReader.text(root).length
     };
 
     // Declarative extraction mode
@@ -646,8 +647,8 @@ class StateCapturer {
     }
 
     // Standard section mode: text + interactive elements + links
-    result.text = text.trim().substring(0, maxChars);
-    if (text.length > maxChars) {
+    result.text = reader.text(root, { limit: maxChars, trim: true });
+    if (result.chars > maxChars) {
       result.text_truncated = true;
     }
 
@@ -673,7 +674,7 @@ class StateCapturer {
     root.querySelectorAll('button, input[type="button"], input[type="submit"], [role="button"]').forEach(el => {
       if (!this.isVisible(el)) return;
       result.buttons.push({
-        text: (reader.text(el).trim() || reader.fieldValue(el) || '').substring(0, 60),
+        text: reader.text(el, { limit: 60, trim: true }) || (reader.fieldValue(el) || '').substring(0, 60),
         type: el.type || 'button',
         xpath: this.buildXPath(el)
       });
@@ -683,7 +684,7 @@ class StateCapturer {
     root.querySelectorAll('a[href]').forEach(el => {
       if (!this.isVisible(el)) return;
       result.links.push({
-        text: reader.text(el).trim().substring(0, 60),
+        text: reader.text(el, { limit: 60, trim: true }),
         href: el.href,
         xpath: this.buildXPath(el)
       });
@@ -756,11 +757,9 @@ class StateCapturer {
         const el = itemRoot.querySelector(sel);
         if (el) {
           if (attr) {
-            const value = el.getAttribute(attr);
-            const output = attr.toLowerCase() === 'value' ? reader.fieldValue(el, value) : value;
-            item[label] = (output || '').substring(0, 200);
+            item[label] = (reader.attribute(el, attr) || '').substring(0, 200);
           } else {
-            item[label] = reader.text(el).trim().substring(0, 200);
+            item[label] = reader.text(el, { limit: 200, trim: true });
           }
         } else {
           item[label] = null;

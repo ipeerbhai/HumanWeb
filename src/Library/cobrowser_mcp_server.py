@@ -222,8 +222,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         blocks = reply.content if isinstance(reply, CallToolResult) else reply
         for block in blocks:
             if isinstance(block, TextContent):
-                header, separator, body = block.text.partition("\n\nResult: ")
-                block.text = f"{header}\n\nContent withheld.{separator}{body}"
+                block.text = f"Content withheld.\n\n{block.text}"
                 break
     return reply
 

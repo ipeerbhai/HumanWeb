@@ -195,8 +195,8 @@ async function resolveCommandTab(message) {
     let tab;
     try {
       tab = await browser.tabs.get(requestedTabId);
-    } catch {
-      return { error: `Tab ${requestedTabId} not found` };
+    } catch (error) {
+      return { error: `Tab ${requestedTabId} not found: ${error?.message ?? error}` };
     }
     const claimHolder = _tabClaims.get(requestedTabId);
     if (claimHolder && claimHolder !== agentId) {

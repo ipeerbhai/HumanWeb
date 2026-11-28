@@ -1251,12 +1251,13 @@ class ActionExecutor {
         const info = {
           index,
           tagName: el.tagName.toLowerCase(),
-          text: reader.text(el).trim().substring(0, 100),  // First 100 chars
+          text: reader.text(el, { limit: 100, trim: true }),
         };
 
         // Add requested attributes
         const restrictValue = this.isPasswordField(el);
         for (const attr of attributes) {
+          if (attr === 'text') continue;
           const value = reader.property(el, attr, () => el.getAttribute(attr) ?? el[attr], restrictValue);
           if (value !== undefined && typeof value !== 'function') info[attr] = String(value);
         }
@@ -1585,9 +1586,11 @@ class ActionExecutor {
   }
 
   _suggestionText(element, reader, fallback = '') {
-    const text = (reader.text(element) || reader.fieldValue(element) ||
+    const previewReader = new globalThis.CoBrowserContentReader({ reportExcludedText: false });
+    const truncated = previewReader.text(element, { limit: 61, trim: true }).length > 60;
+    const text = (reader.text(element, { limit: truncated ? 57 : 60, trim: true }) || reader.fieldValue(element) ||
       element.getAttribute('aria-label') || fallback || '').trim();
-    return text.length > 60 ? text.substring(0, 57) + '...' : text;
+    return truncated || text.length > 60 ? text.substring(0, 57) + '...' : text;
   }
 
   /**

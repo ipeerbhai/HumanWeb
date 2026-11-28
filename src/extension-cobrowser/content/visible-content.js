@@ -4,6 +4,8 @@
   const isExcluded = node => excludedTags.has(node.localName);
   const isWithheldField = node => node?.localName === 'input' &&
     (node.type === 'hidden' || node.type === 'password');
+  const isProtectedValue = (node, name) => name === 'srcdoc' ? node?.localName === 'iframe' :
+    (name === 'value' || name === 'defaultvalue') && isWithheldField(node);
 
   function excludedAncestor(node) {
     for (let parent = node; parent; parent = parent.parentElement) {
@@ -28,39 +30,48 @@
       }
     }
 
-    text(node) {
-      if (!node) return '';
+    text(node, { limit = Infinity, trim = false } = {}) {
+      let remaining = Math.max(0, Math.trunc(limit) || 0);
+      if (!node || !remaining) return '';
       const excluded = excludedAncestor(node.ownerElement || node);
       if (excluded) {
         this.omitText(excluded);
         return '';
       }
-      if (node.nodeType === Node.ATTRIBUTE_NODE) {
-        return node.localName === 'value' ? this.fieldValue(node.ownerElement, node.value) : node.value;
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) {
-        return node.textContent ?? '';
-      }
-
       const parts = [];
+      const addText = value => {
+        const text = trim && !parts.length ? value.trimStart() : value;
+        const part = text.slice(0, remaining);
+        if (part) parts.push(part);
+        remaining -= part.length;
+      };
       const append = parent => {
         for (const child of parent.childNodes) {
+          if (!remaining) break;
           if (isExcluded(child)) this.omitText(child);
           else if (child.nodeType === Node.ELEMENT_NODE) append(child);
           else if (child.nodeType === Node.TEXT_NODE || child.nodeType === Node.CDATA_SECTION_NODE) {
-            parts.push(child.data);
+            addText(child.data);
           }
         }
       };
-      append(node);
-      return parts.join('');
+      if (node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.DOCUMENT_FRAGMENT_NODE) append(node);
+      else if (node.nodeType === Node.ATTRIBUTE_NODE) addText(this.fieldValue(node, node.value));
+      else addText(node.textContent ?? '');
+      const text = parts.join('');
+      return trim ? text.trimEnd() : text;
     }
 
-    fieldValue(node, value = node.value, additionallyWithheld = false) {
-      const field = node.nodeType === Node.ATTRIBUTE_NODE && node.localName === 'value' ? node.ownerElement : node;
-      if (!isWithheldField(field) && !additionallyWithheld) return value;
-      if (value != null && value !== '') this.withheld = true;
+    fieldValue(node, value = node.value, { name = 'value', additionallyWithheld = false } = {}) {
+      const field = node.ownerElement || node;
+      const property = node.ownerElement ? node.localName : name;
+      if (value == null || value === '' || (!additionallyWithheld && !isProtectedValue(field, property))) return value;
+      this.withheld = true;
       return '[REDACTED]';
+    }
+
+    attribute(node, name) {
+      return this.fieldValue(node, node.getAttribute(name), { name: name.toLowerCase() });
     }
 
     optionText(option) {
@@ -68,13 +79,15 @@
     }
 
     property(node, name, readRaw, additionallyWithheld = false) {
-      switch (name.toLowerCase()) {
+      const key = name.toLowerCase();
+      switch (key) {
         case 'text':
         case 'data':
         case 'nodevalue':
         case 'wholetext':
-          return excludedAncestor(node.ownerElement || node) || node.nodeType === Node.ATTRIBUTE_NODE ?
-            this.text(node) : readRaw();
+          if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.ATTRIBUTE_NODE &&
+              !excludedAncestor(node)) return readRaw();
+          return this.text(node);
         case 'textcontent':
         case 'innertext':
         case 'outertext':
@@ -85,7 +98,9 @@
           return this.markup(node, { outer: true });
         case 'value':
         case 'defaultvalue':
-          return this.fieldValue(node, readRaw(), additionallyWithheld);
+          return this.fieldValue(node, readRaw(), { name: key, additionallyWithheld });
+        case 'srcdoc':
+          return this.fieldValue(node, readRaw(), { name: key });
         default:
           return readRaw();
       }
@@ -106,12 +121,15 @@
         if (stripExcludedElements && element !== clone) element.remove();
         else contents.replaceChildren();
       }
-      const descendants = clone.querySelectorAll(eventAttributes.length ? '*' : 'input');
+      const descendants = clone.querySelectorAll(eventAttributes.length ? '*' : 'input, iframe');
       for (const element of [clone, ...descendants]) {
         for (const attribute of eventAttributes) element.removeAttribute(attribute);
-        if (isWithheldField(element) && element.hasAttribute('value')) {
-          if (outer || element !== clone) this.withheld = true;
-          element.removeAttribute('value');
+        if (outer || element !== clone) {
+          for (const name of ['value', 'srcdoc']) {
+            const value = element.getAttribute(name);
+            const filtered = this.fieldValue(element, value, { name });
+            if (filtered !== value) element.setAttribute(name, filtered);
+          }
         }
       }
       return outer ? clone.outerHTML : clone.innerHTML;
