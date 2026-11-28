@@ -137,7 +137,7 @@ class StateCapturer {
    * @param {Element} element
    * @returns {boolean}
    */
-  isVisible(element) {
+  isVisible(element, { checkTransparency = false } = {}) {
     if (element.hidden) return false;
 
     // Check inline style first (for test environment)
@@ -153,6 +153,7 @@ class StateCapturer {
         if (style.display === 'none' || style.visibility === 'hidden') {
           return false;
         }
+        if (checkTransparency && (style.opacity === '0' || style.visibility === 'collapse')) return false;
       } catch (e) {
         // Ignore errors in test environment
       }
@@ -382,6 +383,7 @@ class StateCapturer {
   captureStructure() {
     const reader = new globalThis.CoBrowserContentReader();
     return reader.reply({
+      open_regions: this._getOpenRegions(reader),
       landmarks: this._getLandmarks(reader),
       headings: this._getHeadings(reader),
       actions: this._getTopActions(reader),
@@ -389,6 +391,63 @@ class StateCapturer {
       scroll_pages: Math.ceil(document.documentElement.scrollHeight / Math.max(window.innerHeight, 1)),
       repeated_regions: this._findRepeatedRegions(5, reader)
     });
+  }
+
+  _isPageElement(element) {
+    return !element.closest('#cobrowser-overlay');
+  }
+
+  _getOpenRegions(reader) {
+    const regions = [];
+    const candidates = document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], body > *');
+    for (const element of candidates) {
+      if (!this._isPageElement(element)) continue;
+      const nativeDialog = element.localName === 'dialog';
+      if (nativeDialog && !element.open) continue;
+      const role = element.getAttribute('role');
+      const dialog = nativeDialog || role === 'dialog' || role === 'alertdialog';
+      if (!dialog && !this._isLayeredBodyChild(element)) continue;
+      if (!this._isVisibleRegion(element)) continue;
+
+      const kind = dialog ? 'dialog' : 'panel';
+      const heading = element.querySelector('h1, h2, h3, h4, h5, h6, [role="heading"]');
+      const label = this._getLabelledByText(element, reader) ||
+        reader.text(heading, { limit: 80, trim: true }) || element.getAttribute('aria-label') || kind;
+      regions.push({
+        kind,
+        label: label.replace(/\s+/g, ' ').trim().substring(0, 80) || kind,
+        selector: this._regionSelector(element)
+      });
+      if (regions.length === 5) break;
+    }
+    return regions;
+  }
+
+  _isLayeredBodyChild(element) {
+    if (element.parentElement !== document.body) return false;
+    const { position, zIndex } = window.getComputedStyle(element);
+    return (position === 'fixed' || position === 'absolute') && Boolean(zIndex) && zIndex !== 'auto';
+  }
+
+  _isVisibleRegion(element) {
+    for (let current = element; current; current = current.parentElement) {
+      if (!this.isVisible(current, { checkTransparency: true })) return false;
+    }
+    return true;
+  }
+
+  _regionSelector(element) {
+    const selector = this.buildSelector(element);
+    if (selector) {
+      const matches = document.querySelectorAll(selector);
+      if (matches.length === 1 && matches[0] === element) return selector;
+    }
+    const parts = [];
+    for (let current = element; current.parentElement; current = current.parentElement) {
+      const index = Array.from(current.parentElement.children).indexOf(current) + 1;
+      parts.unshift(`:nth-child(${index})`);
+    }
+    return [':root', ...parts].join(' > ');
   }
 
   /**
@@ -410,7 +469,7 @@ class StateCapturer {
 
     for (const sel of selectors) {
       document.querySelectorAll(sel).forEach(el => {
-        if (seen.has(el) || !this.isVisible(el)) return;
+        if (seen.has(el) || !this._isPageElement(el) || !this.isVisible(el)) return;
         seen.add(el);
 
         const tag = el.tagName.toLowerCase();
@@ -425,7 +484,7 @@ class StateCapturer {
           role: role || null,
           label: label.substring(0, 80),
           chars: countReader.text(el).length,
-          children: el.children.length,
+          children: Array.from(el.children).filter(child => this._isPageElement(child)).length,
           selector: this.buildSelector(el)
         });
       });
@@ -440,10 +499,17 @@ class StateCapturer {
    * @returns {string|null}
    */
   _getLabelledByText(el, reader) {
-    const id = el.getAttribute('aria-labelledby');
-    if (!id) return null;
-    const ref = document.getElementById(id);
-    return ref ? reader.text(ref, { limit: 80, trim: true }) : null;
+    const ids = el.getAttribute('aria-labelledby')?.trim();
+    if (!ids) return null;
+    let label = '';
+    for (const id of ids.split(/\s+/)) {
+      const separator = label ? ' ' : '';
+      const limit = 80 - label.length - separator.length;
+      if (limit <= 0) break;
+      const text = reader.text(document.getElementById(id), { limit, trim: true });
+      if (text) label += separator + text;
+    }
+    return label || null;
   }
 
   /**
@@ -453,7 +519,7 @@ class StateCapturer {
   _getHeadings(reader) {
     const headings = [];
     document.querySelectorAll('h1, h2, h3, h4, h5, h6').forEach(el => {
-      if (!this.isVisible(el)) return;
+      if (!this._isPageElement(el) || !this.isVisible(el)) return;
       const text = reader.text(el, { limit: 80, trim: true });
       if (!text) return;
 
@@ -475,7 +541,7 @@ class StateCapturer {
 
     // Search inputs — highest priority
     document.querySelectorAll('input[type="search"], input[role="searchbox"], input[name*="search"], input[name*="query"], input[name*="q"], input[placeholder*="search" i]').forEach(el => {
-      if (!this.isVisible(el)) return;
+      if (!this._isPageElement(el) || !this.isVisible(el)) return;
       actions.push({
         type: 'search',
         text: el.placeholder || el.getAttribute('aria-label') || 'Search',
@@ -486,7 +552,7 @@ class StateCapturer {
 
     // Submit buttons and primary buttons
     document.querySelectorAll('button[type="submit"], input[type="submit"], button.primary, button.btn-primary, [role="button"]').forEach(el => {
-      if (!this.isVisible(el)) return;
+      if (!this._isPageElement(el) || !this.isVisible(el)) return;
       const text = reader.text(el, { limit: 60, trim: true }) || (reader.fieldValue(el) || '').substring(0, 60);
       if (!text) return;
       actions.push({
@@ -499,7 +565,7 @@ class StateCapturer {
 
     // Regular buttons (non-submit)
     document.querySelectorAll('button:not([type="submit"])').forEach(el => {
-      if (!this.isVisible(el)) return;
+      if (!this._isPageElement(el) || !this.isVisible(el)) return;
       const text = reader.text(el, { limit: 60, trim: true });
       if (!text || text.length < 2) return;
       actions.push({
@@ -512,7 +578,7 @@ class StateCapturer {
 
     // Navigation links (in nav elements)
     document.querySelectorAll('nav a[href]').forEach(el => {
-      if (!this.isVisible(el)) return;
+      if (!this._isPageElement(el) || !this.isVisible(el)) return;
       const text = reader.text(el, { limit: 60, trim: true });
       if (!text) return;
       actions.push({
@@ -540,14 +606,15 @@ class StateCapturer {
    * @returns {object}
    */
   _getElementCounts() {
+    const count = selector => Array.from(document.querySelectorAll(selector)).filter(el => this._isPageElement(el)).length;
     return {
-      links: document.querySelectorAll('a[href]').length,
-      buttons: document.querySelectorAll('button, input[type="button"], input[type="submit"]').length,
-      inputs: document.querySelectorAll('input:not([type="hidden"]):not([type="button"]):not([type="submit"]), textarea').length,
-      forms: document.querySelectorAll('form').length,
-      images: document.querySelectorAll('img').length,
-      tables: document.querySelectorAll('table').length,
-      selects: document.querySelectorAll('select').length
+      links: count('a[href]'),
+      buttons: count('button, input[type="button"], input[type="submit"]'),
+      inputs: count('input:not([type="hidden"]):not([type="button"]):not([type="submit"]), textarea'),
+      forms: count('form'),
+      images: count('img'),
+      tables: count('table'),
+      selects: count('select')
     };
   }
 
@@ -564,11 +631,12 @@ class StateCapturer {
     const containerSelectors = ['ul', 'ol', 'tbody', 'div', 'section', 'main'];
     for (const containerSel of containerSelectors) {
       document.querySelectorAll(containerSel).forEach(container => {
-        if (!this.isVisible(container)) return;
+        if (!this.isVisible(container) || (reader && !this._isPageElement(container))) return;
 
         // Group children by tag+class signature
         const groups = new Map();
         for (const child of container.children) {
+          if (reader && !this._isPageElement(child)) continue;
           const tag = escapeCSS(child.tagName.toLowerCase());
           const cls = Array.from(child.classList).slice(0, 2).map(escapeCSS).join('.');
           const sig = cls ? `${tag}.${cls}` : tag;

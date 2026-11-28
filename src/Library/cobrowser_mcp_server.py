@@ -379,10 +379,12 @@ async def _dispatch_tool(
         target = selector or xpath
         if index is not None:
             target += f"[{index}]"
-        if result.get("success") and result.get("result", {}).get("text"):
-            data = result["result"]
-            text = f"Text content from {target}:\n\n{data['text']}" + _skipped_frames_note(data)
-            return [TextContent(type="text", text=text)]
+        data = result.get("result")
+        if result.get("success") and isinstance(data, dict) and data.get("success", True):
+            value = data.get("value")
+            if isinstance(value, str):
+                text = f"Text content from {target}:\n\n{value}" + _skipped_frames_note(data)
+                return [TextContent(type="text", text=text)]
         return format_result(result, f"Read from {target}")
 
     elif name == "cobrowser_query_all":
@@ -489,10 +491,16 @@ async def _dispatch_tool(
         if result.get("success") and info and info.get("success", True):
             lines = []
 
+            regions = info.get("open_regions", [])
+            if regions:
+                lines.append("Open regions:")
+                for region in regions:
+                    lines.append(f"  [{region['kind']}] {region['label']} → {region['selector']}")
+
             # Landmarks
             landmarks = info.get('landmarks', [])
             if landmarks:
-                lines.append("Landmarks:")
+                lines.append("\nLandmarks:" if lines else "Landmarks:")
                 for lm in landmarks:
                     label = lm.get('label', lm.get('tag', '?'))
                     chars = lm.get('chars', 0)

@@ -286,7 +286,13 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_page_section",
-        "description": "Read a specific section of a webpage by CSS selector or XPath. Returns scoped text content, interactive elements (buttons, inputs, forms), and links within that region. Optionally extract structured data from repeating child elements using a declarative field map (e.g. {\"title\": \"h3\", \"url\": \"a@href\", \"price\": \".cost\"}). Use after cobrowser_page_structure to zoom into a region of interest." + _FRAME_LOCATOR_DESCRIPTION,
+        "description": (
+            "Read a specific section of a webpage by CSS selector or XPath. Returns scoped text content, "
+            "interactive elements (buttons, inputs, forms), and links within that region. "
+            "To read a table or list of records as rows, use a fields map and target the container holding the rows. "
+            'Example: selector="table tbody", fields={"record": "td:nth-child(1)", "mark": "td:nth-child(3)"}. '
+            "Use after cobrowser_page_structure to zoom into a region of interest."
+        ) + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -1112,9 +1112,11 @@ function parseFrameLocator(locator) {
   return { frameId: Number(frameId), kind, value, index: index === undefined ? undefined : Number(index) };
 }
 
+const structureLists = ['open_regions', 'landmarks', 'headings', 'actions', 'repeated_regions'];
+
 function qualifyLocators(result, frameId) {
   if (frameId === 0) return result;
-  const keys = ['landmarks', 'headings', 'actions', 'repeated_regions', 'inputs', 'buttons', 'links', 'suggestions'];
+  const keys = [...structureLists, 'inputs', 'buttons', 'links', 'suggestions'];
   for (const key of keys) {
     for (const row of result[key] || []) {
       if (row.selector) row.selector = frameLocator(frameId, 'selector', row.selector);
@@ -1152,10 +1154,10 @@ async function collectFrameReads(router, type, payload, listed, locator) {
   let combined = replies.find(reply => typeof reply !== 'symbol') || failure(locator ? 'The locator frame is gone. Read the page again.' :
     'No document was available to read');
   if (frames.length && type === 'command.getStructure') {
-    combined = { landmarks: [], headings: [], actions: [], repeated_regions: [], counts: {}, scroll_pages: 1 };
+    combined = { ...Object.fromEntries(structureLists.map(key => [key, []])), counts: {}, scroll_pages: 1 };
     for (const [id, reply] of frames) {
       qualifyLocators(reply, id);
-      for (const key of ['landmarks', 'headings', 'actions', 'repeated_regions']) combined[key].push(...reply[key]);
+      for (const key of structureLists) combined[key].push(...reply[key]);
       for (const [key, value] of Object.entries(reply.counts)) combined.counts[key] = (combined.counts[key] || 0) + value;
       combined.scroll_pages = Math.max(combined.scroll_pages, reply.scroll_pages);
     }

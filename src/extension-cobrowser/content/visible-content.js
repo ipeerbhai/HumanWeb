@@ -1,6 +1,8 @@
 /* Read page content for tool replies without returning withheld content. */
 (function registerVisibleContent() {
   const excludedTags = new Set(['script', 'style', 'noscript', 'template']);
+  const tableContainers = new Set(['table', 'thead', 'tbody', 'tfoot', 'tr']);
+  const tableCells = new Set(['td', 'th']);
   const isExcluded = node => excludedTags.has(node.localName);
   const isWithheldField = node => node?.localName === 'input' &&
     (node.type === 'hidden' || node.type === 'password');
@@ -39,27 +41,58 @@
         return '';
       }
       const parts = [];
-      const addText = value => {
-        const text = trim && !parts.length ? value.trimStart() : value;
+      let rowBreak = '';
+      let endsWithCellSeparator = false;
+      const singleLine = text => text.replace(/[\r\n\f\v\u0085\u2028\u2029]+/g, ' ');
+      const push = text => {
         const part = text.slice(0, remaining);
         if (part) parts.push(part);
         remaining -= part.length;
       };
-      const append = parent => {
+      const addText = (value, cellSeparator = false) => {
+        const text = trim && !parts.length && !cellSeparator ? value.trimStart() : value;
+        if (!text) return;
+        if (rowBreak && parts.length && !/[\r\n][\t ]*$/.test(parts.at(-1)) && !/^[\t ]*[\r\n]/.test(text)) {
+          push(rowBreak);
+        }
+        rowBreak = '';
+        push(text);
+        endsWithCellSeparator = cellSeparator;
+      };
+      const append = (parent, inCell) => {
+        const isRow = parent.localName === 'tr';
+        const skipIndent = tableContainers.has(parent.localName);
+        const lineBreak = inCell ? ' ' : '\n';
+        let seenCell = false;
+        if (isRow) rowBreak ||= lineBreak;
         for (const child of parent.childNodes) {
           if (!remaining) break;
           if (isExcluded(child)) this.omitText(child);
-          else if (child.nodeType === Node.ELEMENT_NODE) append(child);
-          else if (child.nodeType === Node.TEXT_NODE || child.nodeType === Node.CDATA_SECTION_NODE) {
-            addText(child.data);
+          else if (child.nodeType === Node.ELEMENT_NODE) {
+            const isCell = tableCells.has(child.localName);
+            if (isRow && isCell) {
+              if (seenCell) addText(inCell ? ' ' : ' | ', true);
+              seenCell = true;
+            }
+            if (inCell && child.localName === 'br') addText(' ');
+            else if (remaining) append(child, inCell || isCell);
+          } else if (child.nodeType === Node.TEXT_NODE || child.nodeType === Node.CDATA_SECTION_NODE) {
+            if (skipIndent && !child.data.trim()) continue;
+            addText(inCell ? singleLine(child.data) : child.data);
           }
         }
+        if (isRow) rowBreak = lineBreak;
       };
-      if (node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.DOCUMENT_FRAGMENT_NODE) append(node);
-      else if (node.nodeType === Node.ATTRIBUTE_NODE) addText(this.fieldValue(node, node.value));
-      else addText(node.textContent ?? '');
+      if (node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
+        append(node, Boolean(node.closest?.('td, th')));
+      } else if (node.nodeType === Node.ATTRIBUTE_NODE) {
+        addText(this.fieldValue(node, node.value));
+      } else {
+        const text = node.textContent ?? '';
+        addText(node.parentElement?.closest('td, th') ? singleLine(text) : text);
+      }
       const text = parts.join('');
-      return trim ? text.trimEnd() : text;
+      return trim && !endsWithCellSeparator ? text.trimEnd() : text;
     }
 
     fieldValue(node, value = node.value, { name = 'value', additionallyWithheld = false } = {}) {
