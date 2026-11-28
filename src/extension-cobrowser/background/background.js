@@ -22,9 +22,32 @@ let currentSessionId = null;
 // Tab claim state: Map<tab_id (number), agent_id (string)>
 const _tabClaims = new Map();
 
-// Clean up claims when a tab is closed
+const tabRequests = new Map();
+const observedRequests = { urls: ['<all_urls>'], types: ['main_frame', 'sub_frame', 'xmlhttprequest'] };
+
+function startObservedRequest({ tabId, requestId }) {
+  if (tabId < 0) return;
+  let activity = tabRequests.get(tabId);
+  if (!activity) {
+    activity = { inFlight: new Map(), lastFinished: -Infinity };
+    tabRequests.set(tabId, activity);
+  }
+  // A redirect repeats the start event with the same request ID.
+  if (!activity.inFlight.has(requestId)) activity.inFlight.set(requestId, performance.now());
+}
+
+function finishObservedRequest({ tabId, requestId }) {
+  const activity = tabRequests.get(tabId);
+  if (activity?.inFlight.delete(requestId)) activity.lastFinished = performance.now();
+}
+
+browser.webRequest.onBeforeRequest.addListener(startObservedRequest, observedRequests);
+browser.webRequest.onCompleted.addListener(finishObservedRequest, observedRequests);
+browser.webRequest.onErrorOccurred.addListener(finishObservedRequest, observedRequests);
+
 browser.tabs.onRemoved.addListener((tabId) => {
   _tabClaims.delete(tabId);
+  tabRequests.delete(tabId);
 });
 
 /**
@@ -931,6 +954,7 @@ async function handleNativeHotkeyCommand(message) {
 }
 
 const frameReads = new Set(['command.getStructure', 'command.queryAll', 'command.read', 'command.getSection']);
+const readCommands = new Set([...frameReads, 'command.getIdentity', 'command.getState']);
 const frameActions = new Set(['command.click', 'command.doubleclick', 'command.rightclick', 'command.drag',
   'command.type', 'command.scroll']);
 const missingReceiver = Symbol('missing receiver');
@@ -939,6 +963,27 @@ const hiddenFrame = Symbol('hidden frame');
 const clickQueues = new Map();
 const failure = error => ({ success: false, error });
 const pause = delay => new Promise(resolve => setTimeout(resolve, delay));
+
+function tabIsSettled(tabId) {
+  const activity = tabRequests.get(tabId);
+  if (!activity) return true;
+  const now = performance.now();
+  if (now - activity.lastFinished < 300) return false;
+  for (const started of activity.inFlight.values()) {
+    if (now - started <= 30_000) return false;
+  }
+  return true;
+}
+
+async function waitForTabToSettle(tabId, deadline) {
+  const waitUntil = performance.now() + 3000;
+  while (!tabIsSettled(tabId)) {
+    const remaining = Math.min(waitUntil - performance.now(), deadline - Date.now() - 500);
+    if (remaining <= 0) return false;
+    await pause(Math.min(50, remaining));
+  }
+  return true;
+}
 
 function sendToFrame(tabId, frameId, type, payload) {
   return browser.tabs.sendMessage(tabId, { type, payload }, { frameId });
@@ -1372,8 +1417,10 @@ async function forwardCommandToTab(message) {
   let result = failure(error);
   if (tab) {
     const tabId = tab.id;
+    let loading = false;
     try {
       await waitForContentScript(tabId, 10, 300);
+      loading = readCommands.has(message.type) && !(await waitForTabToSettle(tabId, deadline));
       const frameAware = frameReads.has(message.type) || frameActions.has(message.type);
       result = frameAware ? await runFrameCommand(frameRouter(tabId, deadline), message.type,
         { ...message.payload, frameLocal: true }) :
@@ -1381,6 +1428,7 @@ async function forwardCommandToTab(message) {
     } catch (error) {
       result = failure(error.message || 'Content script not available');
     }
+    if (loading) result = { ...result, loading: true };
   }
   wsManager.send({ type: `${message.type}.result`, session_id: currentSessionId,
     correlation_id: message.id, payload: result });

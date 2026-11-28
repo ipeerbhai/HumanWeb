@@ -24,6 +24,7 @@ from mcp.types import (
     TextContent,
 )
 
+from .cobrowser_notices import format_reply_notices
 from .cobrowser_screenshot import screenshot_result
 
 # Configuration
@@ -200,12 +201,12 @@ def format_result(result: dict, success_msg: str) -> list[TextContent] | CallToo
 @server.call_tool()
 async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] | CallToolResult:
     """Execute a browser automation tool."""
-    withheld = False
+    notice = ""
 
     async def send(
         command_type: str, payload: CommandData, *, wait_for_result: bool = True,
     ) -> CommandData:
-        nonlocal withheld
+        nonlocal notice
         browsing = command_type.startswith("command.") and not command_type.startswith("command.native")
         result = await send_command(
             command_type, payload, wait_for_result,
@@ -213,16 +214,16 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
             agent_id=arguments.get("agent_id") if browsing else None,
         )
         data = result.get("result")
-        if command_type != "command.getState" and isinstance(data, dict):
-            withheld |= data.get("withheld") is True
+        if isinstance(data, dict):
+            notice = format_reply_notices(data, include_withheld=command_type != "command.getState")
         return result
 
     reply = await _dispatch_tool(name, arguments, send)
-    if withheld:
+    if notice:
         blocks = reply.content if isinstance(reply, CallToolResult) else reply
         for block in blocks:
             if isinstance(block, TextContent):
-                block.text = f"Content withheld.\n\n{block.text}"
+                block.text = f"{notice}\n\n{block.text}"
                 break
     return reply
 

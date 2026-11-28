@@ -10,6 +10,7 @@
     "storage",
     "contextMenus",
     "notifications",
+    "webRequest",
     "<all_urls>"
   ],
 

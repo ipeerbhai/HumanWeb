@@ -34,6 +34,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
+from .cobrowser_notices import format_reply_notices
 from .cobrowser_screenshot import screenshot_result
 
 # Native mouse/keyboard automation
@@ -1392,8 +1393,10 @@ async def handle_mcp_tools_call(
         inner = result.get("result")
         if name == "cobrowser_screenshot" and result.get("success") and isinstance(inner, dict) and inner.get("success"):
             return dict(screenshot_result(inner))
-        if isinstance(inner, dict) and inner.get("withheld") is True:
-            result["notice"] = "Content withheld."
+        if isinstance(inner, dict):
+            notice = format_reply_notices(inner)
+            if notice:
+                result["notice"] = notice
         return {
             "content": [{
                 "type": "text",
