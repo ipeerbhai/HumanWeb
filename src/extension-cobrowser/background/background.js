@@ -82,159 +82,136 @@ async function handleTabList(message) {
   }
 }
 
-/**
- * Handle tab.new command — open a new browser tab
- */
+function sendTabResult(message, payload) {
+  wsManager.send({
+    type: `${message.type}.result`,
+    session_id: currentSessionId,
+    correlation_id: message.id,
+    payload
+  });
+}
+
+function claimError(tabId, agentId) {
+  const owner = _tabClaims.get(tabId);
+  return owner && owner !== agentId
+    ? `Tab ${tabId} is claimed by agent ${owner}. Use cobrowser_tab_list to find an available tab or ask the owner to release it.`
+    : null;
+}
+
+function hasAgentId(agentId) {
+  return typeof agentId === 'string' && agentId.trim().length > 0;
+}
+
+/** Open a tab and claim it for the requesting agent when one is supplied. */
 async function handleTabNew(message) {
-  const url = message.payload?.url || null;
+  const { url, agent_id: agentId } = message.payload ?? {};
+  if (agentId && !hasAgentId(agentId)) {
+    sendTabResult(message, { success: false, error: 'agent_id must be a non-empty string' });
+    return;
+  }
   try {
-    const createProps = (url && url.length > 0) ? { url } : {};
-    const tab = await browser.tabs.create(createProps);
-    // If URL was requested but create returned about:blank, navigate explicitly
-    if (url && url.length > 0 && (!tab.url || tab.url === 'about:blank')) {
-      await browser.tabs.update(tab.id, { url });
+    const tab = await browser.tabs.create(url ? { url } : {});
+    if (hasAgentId(agentId)) _tabClaims.set(tab.id, agentId);
+    // If Firefox returned a blank tab, explicitly apply the requested URL.
+    if (url && (!tab.url || tab.url === 'about:blank')) {
+      try {
+        await browser.tabs.update(tab.id, { url });
+      } catch (error) {
+        if (_tabClaims.get(tab.id) === agentId) _tabClaims.delete(tab.id);
+        throw error;
+      }
     }
-    wsManager.send({
-      type: 'tab.new.result',
-      session_id: currentSessionId,
-      correlation_id: message.id,
-      payload: { success: true, tab_id: tab.id, url: tab.url }
-    });
+    sendTabResult(message, { success: true, tab_id: tab.id, url: tab.url });
   } catch (error) {
-    wsManager.send({
-      type: 'tab.new.result',
-      session_id: currentSessionId,
-      correlation_id: message.id,
-      payload: { success: false, error: error.message }
-    });
+    sendTabResult(message, { success: false, error: error.message });
   }
 }
 
-/**
- * Handle tab.close command — close a browser tab
- */
+/** Close an explicit tab, respecting any existing claim. */
 async function handleTabClose(message) {
-  const tabId = message.payload?.tab_id;
-  if (!tabId) {
-    wsManager.send({
-      type: 'tab.close.result',
-      session_id: currentSessionId,
-      correlation_id: message.id,
-      payload: { success: false, error: 'tab_id is required' }
-    });
+  const { tab_id: tabId, agent_id: agentId } = message.payload ?? {};
+  if (tabId == null) {
+    sendTabResult(message, { success: false, error: 'tab_id is required' });
+    return;
+  }
+  const error = claimError(tabId, agentId);
+  if (error) {
+    sendTabResult(message, { success: false, error });
     return;
   }
   try {
     await browser.tabs.remove(tabId);
     _tabClaims.delete(tabId);
-    wsManager.send({
-      type: 'tab.close.result',
-      session_id: currentSessionId,
-      correlation_id: message.id,
-      payload: { success: true }
-    });
-  } catch (error) {
-    wsManager.send({
-      type: 'tab.close.result',
-      session_id: currentSessionId,
-      correlation_id: message.id,
-      payload: { success: false, error: error.message }
-    });
+    sendTabResult(message, { success: true });
+  } catch (failure) {
+    sendTabResult(message, { success: false, error: failure.message });
   }
 }
 
-/**
- * Handle tab.claim command — claim exclusive access to a tab
- */
+/** Record an exclusive claim for an identified agent on an existing tab. */
 async function handleTabClaim(message) {
-  const tabId = message.payload?.tab_id;
-  const agentId = message.payload?.agent_id;
-
-  if (!tabId) {
-    wsManager.send({
-      type: 'tab.claim.result',
-      session_id: currentSessionId,
-      correlation_id: message.id,
-      payload: { success: false, error: 'tab_id is required' }
-    });
+  const { tab_id: tabId, agent_id: agentId } = message.payload ?? {};
+  if (tabId == null || !hasAgentId(agentId)) {
+    sendTabResult(message, { success: false, error: 'tab_id and a non-empty agent_id are required' });
     return;
   }
-
-  const existingClaim = _tabClaims.get(tabId);
-  if (existingClaim && existingClaim !== agentId) {
-    wsManager.send({
-      type: 'tab.claim.result',
-      session_id: currentSessionId,
-      correlation_id: message.id,
-      payload: {
-        success: false,
-        error: `Tab claimed by agent ${existingClaim}, use cobrowser_tab_list to find available tabs`
-      }
-    });
+  try {
+    await browser.tabs.get(tabId);
+  } catch (error) {
+    sendTabResult(message, { success: false, error: `Tab ${tabId} not found: ${error.message}` });
     return;
   }
-
-  _tabClaims.set(tabId, agentId || 'unknown');
-  wsManager.send({
-    type: 'tab.claim.result',
-    session_id: currentSessionId,
-    correlation_id: message.id,
-    payload: { success: true, tab_id: tabId, agent_id: agentId }
-  });
+  const error = claimError(tabId, agentId);
+  if (error) {
+    sendTabResult(message, { success: false, error });
+    return;
+  }
+  _tabClaims.set(tabId, agentId);
+  sendTabResult(message, { success: true, tab_id: tabId, agent_id: agentId });
 }
 
-/**
- * Handle tab.release command — release exclusive claim on a tab
- */
-async function handleTabRelease(message) {
-  const tabId = message.payload?.tab_id;
-  if (!tabId) {
-    wsManager.send({
-      type: 'tab.release.result',
-      session_id: currentSessionId,
-      correlation_id: message.id,
-      payload: { success: false, error: 'tab_id is required' }
-    });
+/** Release an existing claim if the caller is its owner. */
+function handleTabRelease(message) {
+  const { tab_id: tabId, agent_id: agentId } = message.payload ?? {};
+  const error = tabId == null ? 'tab_id is required' : claimError(tabId, agentId);
+  if (error) {
+    sendTabResult(message, { success: false, error });
     return;
   }
   _tabClaims.delete(tabId);
-  wsManager.send({
-    type: 'tab.release.result',
-    session_id: currentSessionId,
-    correlation_id: message.id,
-    payload: { success: true }
-  });
+  sendTabResult(message, { success: true });
 }
 
-/**
- * Resolve the tab ID to route a command to.
- * If tab_id is specified in the message payload, use it.
- * Otherwise fall back to the active tab (backwards compatible).
- * Returns { tab, error } for the requested tab or the current active tab.
- */
+/** Resolve an explicit or active tab and verify ownership before dispatch. */
 async function resolveCommandTab(message) {
-  const requestedTabId = message.payload?.tab_id;
-  const agentId = message.payload?.agent_id || null;
-
+  const { tab_id: requestedTabId, agent_id: agentId } = message.payload ?? {};
+  let tab;
   if (requestedTabId != null) {
-    let tab;
     try {
       tab = await browser.tabs.get(requestedTabId);
     } catch (error) {
       return { error: `Tab ${requestedTabId} not found: ${error?.message ?? error}` };
     }
-    const claimHolder = _tabClaims.get(requestedTabId);
-    if (claimHolder && claimHolder !== agentId) {
-      return {
-        error: `Tab claimed by agent ${claimHolder}, use cobrowser_tab_list to find available tabs`
-      };
-    }
-    return { tab };
+  } else {
+    [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+    if (!tab) return { error: 'No active tab' };
   }
+  const error = claimError(tab.id, agentId);
+  return error ? { error } : { tab };
+}
 
-  // Fall back to active tab
-  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-  return tab ? { tab } : { error: 'No active tab' };
+/** Resolve the actual foreground target before service-side native input. */
+async function handleNativeTargetCheck(message) {
+  const { tab, error } = await resolveCommandTab(message);
+  if (!tab) {
+    sendTabResult(message, { success: false, error });
+    return;
+  }
+  const [front] = await browser.tabs.query({ active: true, currentWindow: true });
+  const refusal = front?.id !== tab.id
+    ? `Tab ${tab.id} is not in front`
+    : claimError(tab.id, message.payload?.agent_id);
+  sendTabResult(message, refusal ? { success: false, error: refusal } : { success: true });
 }
 
 /**
@@ -340,7 +317,9 @@ function setupWebSocketHandlers() {
       } else if (message.type === 'tab.claim') {
         await handleTabClaim(message);
       } else if (message.type === 'tab.release') {
-        await handleTabRelease(message);
+        handleTabRelease(message);
+      } else if (message.type === 'tab.checkNativeTarget') {
+        await handleNativeTargetCheck(message);
       }
       return;
     }

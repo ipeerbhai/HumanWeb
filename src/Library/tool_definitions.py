@@ -29,14 +29,21 @@ NO_TAB_TARGETING = {
     "cobrowser_delay",
     "cobrowser_get_user_requests",
     "cobrowser_clear_user_request",
+    "cobrowser_tab_list",
+    "cobrowser_tab_new",
+    "cobrowser_tab_close",
+    "cobrowser_tab_claim",
+    "cobrowser_tab_release",
 }
+
+_HIDDEN_FROM_DISCOVERY = {"cobrowser_get_page_info"}
 
 
 def _with_tab_targeting(schema: dict) -> dict:
     """Add tab_id and agent_id properties to a tool's inputSchema."""
-    props = schema.get("properties", {})
-    props.update(_TAB_TARGETING_PROPERTIES)
-    schema["properties"] = props
+    props = schema.setdefault("properties", {})
+    for name, definition in _TAB_TARGETING_PROPERTIES.items():
+        props.setdefault(name, definition.copy())
     return schema
 
 
@@ -81,7 +88,8 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
                     "description": "XPath expression for the element (e.g., //a[text()='Enter manually'])"
                 },
                 "index": {
-                    "type": "number",
+                    "type": "integer",
+                    "minimum": 0,
                     "description": "0-based index of which matching element to click (default: 0, first match)"
                 },
                 "x": {
@@ -189,7 +197,8 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
                     "description": "XPath expression for the input element"
                 },
                 "index": {
-                    "type": "number",
+                    "type": "integer",
+                    "minimum": 0,
                     "description": "0-based index of which matching element to type into (default: 0, first match)"
                 },
                 "text": {
@@ -219,7 +228,8 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
                     "description": "XPath expression for the element to read"
                 },
                 "index": {
-                    "type": "number",
+                    "type": "integer",
+                    "minimum": 0,
                     "description": "0-based index of which matching element to read (default: 0, first match)"
                 }
             },
@@ -241,7 +251,9 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
                     "description": "XPath expression to match elements (alternative to selector)"
                 },
                 "limit": {
-                    "type": "number",
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50,
                     "description": "Maximum number of elements to return (default: 20, max: 50)"
                 }
             },
@@ -364,7 +376,8 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "reason": {
                     "type": "string",
-                    "description": "Reason for handoff: 'captcha', 'login', 'payment', 'verification', 'other'"
+                    "enum": ["captcha", "login", "payment", "verification", "other"],
+                    "description": "Reason for the human handoff."
                 },
                 "message": {
                     "type": "string",
@@ -412,7 +425,8 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
                     "description": "XPath expression for the element"
                 },
                 "index": {
-                    "type": "number",
+                    "type": "integer",
+                    "minimum": 0,
                     "description": "0-based index of which matching element to click (default: 0)"
                 }
             },
@@ -434,7 +448,8 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
                     "description": "XPath expression for the element"
                 },
                 "index": {
-                    "type": "number",
+                    "type": "integer",
+                    "minimum": 0,
                     "description": "0-based index of which matching element (default: 0)"
                 }
             },
@@ -517,6 +532,10 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
                 "url": {
                     "type": "string",
                     "description": "URL to open in the new tab (optional, opens blank tab if omitted)"
+                },
+                "agent_id": {
+                    "type": "string",
+                    "description": "Optional agent ID to claim the new tab for on creation."
                 }
             },
             "required": []
@@ -531,6 +550,10 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
                 "tab_id": {
                     "type": "integer",
                     "description": "The tab ID to close (from cobrowser_tab_list)"
+                },
+                "agent_id": {
+                    "type": "string",
+                    "description": "ID of the agent closing the tab. Required to close a claimed tab."
                 }
             },
             "required": ["tab_id"]
@@ -548,21 +571,26 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
                 },
                 "agent_id": {
                     "type": "string",
-                    "description": "Identifier for this agent (used to match ownership on release)"
+                    "minLength": 1,
+                    "description": "Agent ID that will own the tab until it releases the claim."
                 }
             },
-            "required": ["tab_id"]
+            "required": ["tab_id", "agent_id"]
         }
     },
     {
         "name": "cobrowser_tab_release",
-        "description": "Release exclusive claim on a browser tab.",
+        "description": "Release your exclusive claim on a browser tab.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "tab_id": {
                     "type": "integer",
-                    "description": "The tab ID to release"
+                    "description": "The tab ID whose claim to release"
+                },
+                "agent_id": {
+                    "type": "string",
+                    "description": "Agent ID used to claim the tab. A claimed tab can only be released by its owner."
                 }
             },
             "required": ["tab_id"]
@@ -625,13 +653,13 @@ TOOL_TO_COMMAND: Dict[str, tuple] = {
 # ============================================
 
 def get_all_tool_definitions() -> List[Dict[str, Any]]:
-    """Return all tool definitions with tab_id/agent_id injected on browsing tools.
+    """Return discoverable tools with tab_id/agent_id injected on browsing tools.
 
     This is the single source of truth used by both the HTTP and STDIO MCP servers.
     Returns deep copies so callers can safely mutate.
     """
     import copy
-    tools = copy.deepcopy(_BASE_TOOLS)
+    tools = [copy.deepcopy(tool) for tool in _BASE_TOOLS if tool["name"] not in _HIDDEN_FROM_DISCOVERY]
 
     # Add tab_id and agent_id to all browsing tools for multi-tab parallel support
     for tool in tools:

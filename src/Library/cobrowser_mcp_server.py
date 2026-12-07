@@ -207,11 +207,12 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
         command_type: str, payload: CommandData, *, wait_for_result: bool = True,
     ) -> CommandData:
         nonlocal notice
-        browsing = command_type.startswith("command.") and not command_type.startswith("command.native")
+        browsing = command_type.startswith("command.")
+        tab_control = command_type in ("tab.new", "tab.close", "tab.claim", "tab.release")
         result = await send_command(
             command_type, payload, wait_for_result,
             tab_id=arguments.get("tab_id") if browsing else None,
-            agent_id=arguments.get("agent_id") if browsing else None,
+            agent_id=arguments.get("agent_id") if browsing or tab_control else None,
         )
         data = result.get("result")
         if isinstance(data, dict):
@@ -782,7 +783,7 @@ async def _dispatch_tool(
         if result.get("success"):
             inner = result.get("result", {})
             if not inner.get("success", True):
-                return [TextContent(type="text", text=f"Error: {inner.get('error', 'Unknown error')}")]
+                return format_result(result, "Opened new tab")
             tab_id = inner.get("tab_id")
             tab_url = inner.get("url", url or "about:blank")
             return [TextContent(type="text", text=f"Opened new tab: tab_id={tab_id}, url={tab_url}")]
@@ -796,7 +797,7 @@ async def _dispatch_tool(
         if result.get("success"):
             inner = result.get("result", {})
             if not inner.get("success", True):
-                return [TextContent(type="text", text=f"Error: {inner.get('error', 'Unknown error')}")]
+                return format_result(result, "Closed tab")
             return [TextContent(type="text", text=f"Closed tab {tab_id}")]
         return format_result(result, f"Closed tab {tab_id}")
 
@@ -812,7 +813,7 @@ async def _dispatch_tool(
         if result.get("success"):
             inner = result.get("result", {})
             if not inner.get("success", True):
-                return [TextContent(type="text", text=f"Error: {inner.get('error', 'Unknown error')}")]
+                return format_result(result, "Claimed tab")
             return [TextContent(type="text", text=f"Claimed tab {tab_id} for agent '{agent_id or 'unknown'}'")]
         return format_result(result, f"Claimed tab {tab_id}")
 
@@ -824,7 +825,7 @@ async def _dispatch_tool(
         if result.get("success"):
             inner = result.get("result", {})
             if not inner.get("success", True):
-                return [TextContent(type="text", text=f"Error: {inner.get('error', 'Unknown error')}")]
+                return format_result(result, "Released tab")
             return [TextContent(type="text", text=f"Released claim on tab {tab_id}")]
         return format_result(result, f"Released tab {tab_id}")
 

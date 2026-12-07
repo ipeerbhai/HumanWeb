@@ -1059,6 +1059,17 @@ async def send_command_sync(session_id: str, command: Dict[str, Any]):
     ):
         return _native_response({"success": False, "error": "Native tools cannot target elements inside frames"})
 
+    if command_type in _NATIVE_COMMANDS:
+        target = {key: payload[key] for key in ("tab_id", "agent_id") if key in payload}
+        checked = await service.send_command_and_wait(
+            session_id, "tab.checkNativeTarget", target, timeout
+        )
+        if not checked.get("success"):
+            return checked
+        resolved = checked.get("result", {})
+        if not resolved.get("success"):
+            return _native_response(resolved)
+
     if command_type == "command.nativeClick":
         # Check if direct x,y coordinates provided (for testing)
         screen_x = payload.get("x")
