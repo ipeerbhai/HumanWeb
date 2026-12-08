@@ -26,6 +26,7 @@ from mcp.types import (
 
 from .cobrowser_notices import format_reply_notices
 from .cobrowser_screenshot import screenshot_result
+from .tool_definitions import get_all_tool_definitions, required_target_error
 
 # Configuration
 COBROWSER_SERVICE_URL = "http://localhost:8677"
@@ -117,8 +118,6 @@ async def list_tools() -> list[Tool]:
 
     Tool definitions are maintained in the shared tool_definitions module.
     """
-    from .tool_definitions import get_all_tool_definitions
-
     return [
         Tool(name=t["name"], description=t["description"], inputSchema=t["inputSchema"])
         for t in get_all_tool_definitions()
@@ -232,6 +231,9 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent] |
 async def _dispatch_tool(
     name: str, arguments: CommandData, send: CommandSender,
 ) -> list[TextContent] | CallToolResult:
+    target_error = required_target_error(name, arguments)
+    if target_error:
+        return CallToolResult(content=[TextContent(type="text", text=target_error)], isError=True)
 
     if name == "cobrowser_navigate":
         url = arguments.get("url")
@@ -251,9 +253,6 @@ async def _dispatch_tool(
         index = arguments.get("index")
         x = arguments.get("x")
         y = arguments.get("y")
-
-        if not selector and not xpath and (x is None or y is None):
-            return [TextContent(type="text", text="Error: selector, xpath, or x,y coordinates are required")]
 
         payload = {}
         if selector:
@@ -281,9 +280,6 @@ async def _dispatch_tool(
         x = arguments.get("x")
         y = arguments.get("y")
 
-        if not selector and not xpath and (x is None or y is None):
-            return [TextContent(type="text", text="Error: selector, xpath, or x,y coordinates are required")]
-
         payload = {}
         if selector:
             payload["selector"] = selector
@@ -303,9 +299,6 @@ async def _dispatch_tool(
         x = arguments.get("x")
         y = arguments.get("y")
 
-        if not selector and not xpath and (x is None or y is None):
-            return [TextContent(type="text", text="Error: selector, xpath, or x,y coordinates are required")]
-
         payload = {}
         if selector:
             payload["selector"] = selector
@@ -321,9 +314,6 @@ async def _dispatch_tool(
 
     elif name == "cobrowser_drag":
         selector = arguments.get("selector")
-        if not selector:
-            return [TextContent(type="text", text="Error: selector is required")]
-
         payload = {"selector": selector}
         if arguments.get("targetSelector"):
             payload["targetSelector"] = arguments["targetSelector"]
@@ -343,8 +333,6 @@ async def _dispatch_tool(
         text = arguments.get("text")
         clear = arguments.get("clear", False)
 
-        if not selector and not xpath:
-            return [TextContent(type="text", text="Error: selector or xpath is required")]
         if not text:
             return [TextContent(type="text", text="Error: text is required")]
 
@@ -366,9 +354,6 @@ async def _dispatch_tool(
         selector = arguments.get("selector")
         xpath = arguments.get("xpath")
         index = arguments.get("index")
-        if not selector and not xpath:
-            return [TextContent(type="text", text="Error: selector or xpath is required")]
-
         payload = {}
         if selector:
             payload["selector"] = selector
@@ -392,9 +377,6 @@ async def _dispatch_tool(
     elif name == "cobrowser_query_all":
         selector = arguments.get("selector")
         xpath = arguments.get("xpath")
-        if not selector and not xpath:
-            return [TextContent(type="text", text="Error: selector or xpath is required")]
-
         limit = min(arguments.get("limit", 20), 50)
 
         payload = {"limit": limit}
@@ -549,9 +531,6 @@ async def _dispatch_tool(
     elif name == "cobrowser_page_section":
         selector = arguments.get("selector")
         xpath = arguments.get("xpath")
-        if not selector and not xpath:
-            return [TextContent(type="text", text="Error: selector or xpath is required")]
-
         payload = {}
         if selector:
             payload["selector"] = selector
@@ -611,9 +590,6 @@ async def _dispatch_tool(
 
     elif name == "cobrowser_page_html":
         selector = arguments.get("selector")
-        if not selector:
-            return [TextContent(type="text", text="Error: selector is required")]
-
         max_chars = arguments.get("max_chars", 5000)
         result = await send("command.read", {"selector": selector, "property": "html"})
         data = result.get("result", {})
@@ -694,9 +670,6 @@ async def _dispatch_tool(
         xpath = arguments.get("xpath")
         index = arguments.get("index")
 
-        if not selector and not xpath:
-            return [TextContent(type="text", text="Error: selector or xpath is required")]
-
         payload = {}
         if selector:
             payload["selector"] = selector
@@ -715,9 +688,6 @@ async def _dispatch_tool(
         selector = arguments.get("selector")
         xpath = arguments.get("xpath")
         index = arguments.get("index")
-
-        if not selector and not xpath:
-            return [TextContent(type="text", text="Error: selector or xpath is required")]
 
         payload = {}
         if selector:

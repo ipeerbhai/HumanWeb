@@ -1,10 +1,13 @@
 """Approved E2Es #9 and #10 through HTTP MCP and the real Firefox extension."""
 
+import asyncio
 import json
 
 from conftest import BrowserSession, HttpTools, JsonObject, _rpc_result, text_content
 from mcp import types
 from selenium.webdriver.common.by import By
+
+from src.Library import cobrowser_mcp_server
 
 
 def test_e2e_9_discovery_and_legacy_page_info(browser_session: BrowserSession) -> None:
@@ -92,6 +95,73 @@ def _successful_payload(reply: types.CallToolResult) -> JsonObject:
     payload = json.loads(text)
     assert payload["success"] is True, payload
     return payload
+
+
+def test_required_element_targets_are_discoverable_and_checked(browser_session: BrowserSession) -> None:
+    client = HttpTools(browser_session.web)
+    browser_session.open_page(browser_session.tab_a_url)
+    cases = [
+        ("read", {}, "selector or xpath"),
+        ("read", {"selector": "", "xpath": None}, "selector or xpath"),
+        ("query_all", {}, "selector or xpath"),
+        ("type", {"text": "unused"}, "selector or xpath"),
+        ("page_section", {}, "selector or xpath"),
+        ("page_html", {}, "selector"),
+        ("click", {"x": 0}, "x and y"),
+        ("doubleclick", {}, "x and y"),
+        ("rightclick", {"y": 0}, "x and y"),
+        ("drag", {"selector": "#tab-select", "targetX": 0}, "targetSelector"),
+        ("drag", {"targetX": 0, "targetY": 0}, "selector"),
+        ("native_click", {}, "selector or xpath"),
+        ("native_move", {}, "selector or xpath"),
+    ]
+    for tool, arguments, required in cases:
+        reply = client(f"cobrowser_{tool}", arguments)
+        assert reply.isError, tool
+        payload = json.loads(text_content(reply))
+        assert payload["success"] is False and required in payload["error"], (tool, payload)
+        assert "result" not in payload, (tool, payload)
+        if any(value is None for value in arguments.values()):
+            continue  # The SDK separately enforces the advertised string types.
+        request = types.CallToolRequest(params=types.CallToolRequestParams(
+            name=f"cobrowser_{tool}", arguments=arguments,
+        ))
+        handler = cobrowser_mcp_server.server.request_handlers[types.CallToolRequest]
+        stdio_reply = asyncio.run(handler(request)).root
+        assert isinstance(stdio_reply, types.CallToolResult) and stdio_reply.isError
+        assert required in text_content(stdio_reply), tool
+
+    response = client.web.post("/mcp", headers=client.headers, json={
+        "jsonrpc": "2.0", "id": next(client.ids), "method": "tools/list",
+    })
+    schemas = {
+        tool["name"]: tool["inputSchema"]
+        for tool in _rpc_result(response)["tools"]
+    }
+    stdio_schemas = {tool.name: tool.inputSchema for tool in asyncio.run(cobrowser_mcp_server.list_tools())}
+    assert stdio_schemas == schemas
+    descriptions = {tool["name"]: tool["description"] for tool in _rpc_result(response)["tools"]}
+    assert "selector or XPath" in descriptions["cobrowser_read"]
+    assert "both x and y" in descriptions["cobrowser_click"]
+    assert "targetSelector or both targetX and targetY" in descriptions["cobrowser_drag"]
+    assert schemas["cobrowser_drag"]["required"] == ["selector"]
+    assert schemas["cobrowser_page_html"]["required"] == ["selector"]
+    assert schemas["cobrowser_type"]["required"] == ["text"]
+    assert all("anyOf" not in schema for schema in schemas.values())
+
+    assert "Fixture Tab Alpha" in _successful_payload(
+        client("cobrowser_read", {"selector": "#tab-heading", "xpath": "//no-such-element"})
+    )["result"]["value"]
+    assert "Fixture Tab Alpha" in _successful_payload(
+        client("cobrowser_read", {"xpath": "//h1"})
+    )["result"]["value"]
+    assert browser_session.driver.find_element(By.ID, "tab-status").text == "No record selected"
+    point = browser_session.driver.execute_script("""
+        const box = document.querySelector('#tab-select').getBoundingClientRect();
+        return {x: box.x + box.width / 2, y: box.y + box.height / 2};
+    """)
+    _successful_payload(client("cobrowser_click", point))
+    assert browser_session.driver.find_element(By.ID, "tab-status").text == "Record selected"
 
 
 def _assert_refused(reply: types.CallToolResult, owner: str) -> None:

@@ -6,7 +6,7 @@ Both the STDIO server (cobrowser_mcp_server.py) and the HTTP server
 (cobrowser_service.py) import from here.
 """
 
-from typing import List, Dict, Any
+from typing import Any, Dict, List, NamedTuple
 
 
 # ============================================
@@ -37,6 +37,61 @@ NO_TAB_TARGETING = {
 }
 
 _HIDDEN_FROM_DISCOVERY = {"cobrowser_get_page_info"}
+
+
+class TargetRequirement(NamedTuple):
+    alternatives: tuple[tuple[str, ...], ...]
+    error: str
+
+
+_LOCATOR = TargetRequirement((("selector",), ("xpath",)), "selector or xpath is required")
+_POINT = ("x", "y")
+_CLICK_TARGET = TargetRequirement(
+    (*_LOCATOR.alternatives, _POINT), "selector, xpath, or both x and y are required",
+)
+_SELECTOR = TargetRequirement((("selector",),), "selector is required")
+_DROP_TARGET = TargetRequirement(
+    (("targetSelector",), ("targetX", "targetY")),
+    "targetSelector or both targetX and targetY are required",
+)
+_NATIVE_LOCATOR_TOOLS = {"cobrowser_native_click", "cobrowser_native_move"}
+_TARGET_REQUIREMENTS = {
+    **dict.fromkeys(("cobrowser_read", "cobrowser_type", "cobrowser_query_all",
+                     "cobrowser_page_section", *_NATIVE_LOCATOR_TOOLS), (_LOCATOR,)),
+    **dict.fromkeys(("cobrowser_click", "cobrowser_doubleclick", "cobrowser_rightclick"),
+                    (_CLICK_TARGET,)),
+    "cobrowser_page_html": (_SELECTOR,),
+    "cobrowser_drag": (_SELECTOR, _DROP_TARGET),
+}
+# Direct HTTP has always accepted these source forms. Keep them compatible
+# without advertising them to clients of the shared HTTP and STDIO schema.
+_DIRECT_HTTP_TARGETS = {
+    "cobrowser_read": (_POINT,),
+    "cobrowser_type": (_POINT,),
+    "cobrowser_drag": (("xpath",), _POINT),
+    **dict.fromkeys(_NATIVE_LOCATOR_TOOLS, (_POINT,)),
+}
+_COORDINATES = {"x", "y", "targetX", "targetY"}
+
+
+def _has_target_argument(arguments: dict[str, Any], key: str) -> bool:
+    value = arguments.get(key)
+    if key in _COORDINATES:
+        return type(value) in (int, float)
+    return isinstance(value, str) and bool(value.strip())
+
+
+def required_target_error(
+    name: str, arguments: dict[str, Any], *, direct_http: bool = False,
+) -> str | None:
+    """Explain a missing target before handing a tool command to the browser."""
+    for index, requirement in enumerate(_TARGET_REQUIREMENTS.get(name, ())):
+        alternatives = requirement.alternatives
+        if direct_http and index == 0:
+            alternatives += _DIRECT_HTTP_TARGETS.get(name, ())
+        if not any(all(_has_target_argument(arguments, key) for key in keys) for keys in alternatives):
+            return requirement.error
+    return None
 
 
 def _with_tab_targeting(schema: dict) -> dict:
@@ -75,7 +130,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_click",
-        "description": "Click an element on the page using a CSS selector, XPath, or coordinates." + _FRAME_LOCATOR_DESCRIPTION,
+        "description": "Click an element using a CSS selector, XPath, or both x and y coordinates." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -106,7 +161,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_doubleclick",
-        "description": "Double-click an element on the page. Use for opening dialogs, search boxes in canvas UIs like ComfyUI. For canvas elements, use x,y coordinates." + _FRAME_LOCATOR_DESCRIPTION,
+        "description": "Double-click an element by CSS selector, XPath, or both x and y coordinates. Use for opening dialogs and canvas search boxes." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -132,7 +187,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_rightclick",
-        "description": "Right-click an element to open a context menu. For canvas elements, use x,y coordinates." + _FRAME_LOCATOR_DESCRIPTION,
+        "description": "Right-click an element by CSS selector, XPath, or both x and y coordinates to open a context menu." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -158,7 +213,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_drag",
-        "description": "Drag an element from one location to another. Use for connecting nodes in canvas UIs, moving elements, or drag-and-drop operations." + _FRAME_LOCATOR_DESCRIPTION,
+        "description": "Drag an element specified by selector to targetSelector or both targetX and targetY." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -179,12 +234,12 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
                     "description": "Target Y coordinate (alternative to targetSelector)"
                 }
             },
-            "required": ["selector"]
+            "required": []
         }
     },
     {
         "name": "cobrowser_type",
-        "description": "Type text into an input field. Cannot type into password fields for security." + _FRAME_LOCATOR_DESCRIPTION,
+        "description": "Type text into an input field identified by CSS selector or XPath. Cannot type into password fields for security." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -215,7 +270,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_read",
-        "description": "Read text content from an element on the page." + _FRAME_LOCATOR_DESCRIPTION,
+        "description": "Read text content from an element identified by CSS selector or XPath." + _FRAME_LOCATOR_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -347,7 +402,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
                     "description": "Maximum characters of HTML to return (default 5000)"
                 }
             },
-            "required": ["selector"]
+            "required": []
         }
     },
     # ---- Legacy / deprecated ----
@@ -412,7 +467,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     # ---- Native OS automation ----
     {
         "name": "cobrowser_native_click",
-        "description": "Perform an OS-level mouse click on an element. Use this for buttons that open popups (like LinkedIn Apply) which don't work with synthetic clicks. Requires 'Allow Mouse/Keyboard Control' permission in the extension popup.",
+        "description": "Perform an OS-level mouse click on an element identified by CSS selector or XPath. Use this for buttons that open popups (like LinkedIn Apply) which don't work with synthetic clicks. Requires 'Allow Mouse/Keyboard Control' permission in the extension popup.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -435,7 +490,7 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_native_move",
-        "description": "Move the mouse to an element without clicking. Use for debugging native click positioning. Requires 'Allow Mouse/Keyboard Control' permission.",
+        "description": "Move the mouse to an element identified by CSS selector or XPath without clicking. Use for debugging native click positioning. Requires 'Allow Mouse/Keyboard Control' permission.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -663,7 +718,14 @@ def get_all_tool_definitions() -> List[Dict[str, Any]]:
 
     # Add tab_id and agent_id to all browsing tools for multi-tab parallel support
     for tool in tools:
-        if tool["name"] not in NO_TAB_TARGETING:
-            _with_tab_targeting(tool["inputSchema"])
+        name = tool["name"]
+        schema = tool["inputSchema"]
+        if name not in NO_TAB_TARGETING:
+            _with_tab_targeting(schema)
+        # Keep alternative targets in the tool descriptions. Model tool APIs
+        # do not uniformly accept top-level JSON Schema combinators.
+        for requirement in _TARGET_REQUIREMENTS.get(name, ()):
+            if len(requirement.alternatives) == 1:
+                schema["required"].extend(requirement.alternatives[0])
 
     return tools

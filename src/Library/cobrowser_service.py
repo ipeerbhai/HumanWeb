@@ -533,7 +533,11 @@ mcp_session_store = McpSessionStore()
 # MCP Tool Definitions
 # ============================================
 
-from .tool_definitions import get_all_tool_definitions, TOOL_TO_COMMAND as MCP_TOOL_TO_COMMAND
+from .tool_definitions import (
+    TOOL_TO_COMMAND as MCP_TOOL_TO_COMMAND,
+    get_all_tool_definitions,
+    required_target_error,
+)
 
 
 def get_mcp_tool_definitions() -> List[Dict[str, Any]]:
@@ -1304,6 +1308,16 @@ async def handle_mcp_tools_call(
                 })
             }],
             "isError": True
+        }
+
+    target_error = required_target_error(name, arguments, direct_http=True)
+    if target_error:
+        return {
+            "content": [{
+                "type": "text",
+                "text": json.dumps({"success": False, "error": target_error}),
+            }],
+            "isError": True,
         }
 
     command_type, payload_fn = MCP_TOOL_TO_COMMAND[name]
