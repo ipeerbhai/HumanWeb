@@ -113,6 +113,15 @@ async function handleTabNew(message) {
     const waitUntil = performance.now() + 750;
     let tab = await browser.tabs.create(url ? { url } : {});
     if (hasAgentId(agentId)) _tabClaims.set(tab.id, agentId);
+    // Some Firefox profiles need an explicit update to honor the requested URL.
+    if (url && (!tab.url || tab.url === 'about:blank')) {
+      try {
+        tab = await browser.tabs.update(tab.id, { url });
+      } catch (error) {
+        if (_tabClaims.get(tab.id) === agentId) _tabClaims.delete(tab.id);
+        throw error;
+      }
+    }
     for (;;) {
       // The initial blank document can report complete before the requested URL loads.
       const pendingUrl = url && url !== 'about:blank' && (!tab.url || tab.url === 'about:blank');
