@@ -750,13 +750,6 @@ async def _dispatch_tool(
         if url:
             payload["url"] = url
         result = await send("tab.new", payload)
-        if result.get("success"):
-            inner = result.get("result", {})
-            if not inner.get("success", True):
-                return format_result(result, "Opened new tab")
-            tab_id = inner.get("tab_id")
-            tab_url = inner.get("url", url or "about:blank")
-            return [TextContent(type="text", text=f"Opened new tab: tab_id={tab_id}, url={tab_url}")]
         return format_result(result, "Opened new tab")
 
     elif name == "cobrowser_tab_close":

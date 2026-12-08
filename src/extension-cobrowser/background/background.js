@@ -110,18 +110,24 @@ async function handleTabNew(message) {
     return;
   }
   try {
-    const tab = await browser.tabs.create(url ? { url } : {});
+    const waitUntil = performance.now() + 750;
+    let tab = await browser.tabs.create(url ? { url } : {});
     if (hasAgentId(agentId)) _tabClaims.set(tab.id, agentId);
-    // If Firefox returned a blank tab, explicitly apply the requested URL.
-    if (url && (!tab.url || tab.url === 'about:blank')) {
-      try {
-        await browser.tabs.update(tab.id, { url });
-      } catch (error) {
-        if (_tabClaims.get(tab.id) === agentId) _tabClaims.delete(tab.id);
-        throw error;
+    for (;;) {
+      // The initial blank document can report complete before the requested URL loads.
+      const pendingUrl = url && url !== 'about:blank' && (!tab.url || tab.url === 'about:blank');
+      const complete = tab.status === 'complete' && !pendingUrl;
+      const remaining = waitUntil - performance.now();
+      if (complete || remaining <= 0) {
+        sendTabResult(message, {
+          success: true, tab_id: tab.id, claimed_by: _tabClaims.get(tab.id) ?? null,
+          url: tab.url ?? null, title: tab.title ?? null, status: complete ? 'complete' : 'loading'
+        });
+        return;
       }
+      await pause(Math.min(50, remaining));
+      tab = await browser.tabs.get(tab.id);
     }
-    sendTabResult(message, { success: true, tab_id: tab.id, url: tab.url });
   } catch (error) {
     sendTabResult(message, { success: false, error: error.message });
   }

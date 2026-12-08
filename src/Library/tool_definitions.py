@@ -580,7 +580,10 @@ _BASE_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "cobrowser_tab_new",
-        "description": "Open a new browser tab, optionally navigating to a URL. Returns the tab ID for targeting future commands.",
+        "description": (
+            "Open a new browser tab, optionally navigating to a URL. Returns tab_id, claimed_by, url, title, and status. "
+            "Status is loading if navigation is still in progress after a short wait."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {

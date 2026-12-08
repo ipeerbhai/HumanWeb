@@ -254,6 +254,11 @@ def _service(root: Path, display_env: dict[str, str]) -> Iterator[tuple[int, htt
 def _site(pages: dict[str, str], *, loading_request_entered: Event | None = None) -> Iterator[str]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if self.path == "/tab-redirect" and "/tabB.html" in pages:
+                self.send_response(302)
+                self.send_header("Location", "/tabB.html")
+                self.end_headers()
+                return
             if self.path == "/loading-response" and loading_request_entered is not None:
                 loading_request_entered.set()
                 sleep(6)

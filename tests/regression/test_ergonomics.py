@@ -2,8 +2,9 @@
 
 import asyncio
 import json
+from urllib.parse import urljoin
 
-from conftest import BrowserSession, HttpTools, JsonObject, _rpc_result, text_content
+from conftest import BrowserSession, CallTool, HttpTools, JsonObject, _rpc_result, text_content
 from mcp import types
 from selenium.webdriver.common.by import By
 
@@ -102,6 +103,36 @@ def _successful_payload(reply: types.CallToolResult) -> JsonObject:
     payload = json.loads(text)
     assert payload["success"] is True, payload
     return payload
+
+
+def test_tab_new_returns_claim_and_navigation_state(
+    browser_session: BrowserSession, call_tool: CallTool,
+) -> None:
+    owner = "tab-new-agent"
+    redirect = urljoin(browser_session.tab_b_url, "/tab-redirect")
+    slow = urljoin(browser_session.loading_url, "/loading-response")
+    browser_session.loading_request_entered.clear()
+
+    for url, agent, expected in (
+        (redirect, owner, {"url": browser_session.tab_b_url, "title": "Fixture Tab Bravo", "status": "complete"}),
+        (slow, owner, {"status": "loading"}),
+        (None, None, {"status": "complete"}),
+    ):
+        arguments = {key: value for key, value in {"url": url, "agent_id": agent}.items() if value is not None}
+        reply = call_tool("cobrowser_tab_new", arguments)
+        text = text_content(reply)
+        assert not reply.isError, text
+        created = json.loads(text.split("\n\nResult: ", 1)[-1])
+        new_id = created["tab_id"]
+        try:
+            assert isinstance(new_id, int)
+            assert created["claimed_by"] == agent
+            assert {key: created[key] for key in expected} == expected
+            if url == slow:
+                assert browser_session.loading_request_entered.wait(2)
+        finally:
+            close = call_tool("cobrowser_tab_close", {"tab_id": new_id, **({"agent_id": agent} if agent else {})})
+            assert not close.isError, text_content(close)
 
 
 def test_required_element_targets_are_discoverable_and_checked(browser_session: BrowserSession) -> None:
