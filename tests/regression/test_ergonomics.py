@@ -45,6 +45,13 @@ def test_e2e_9_discovery_and_legacy_page_info(browser_session: BrowserSession) -
     legacy = _successful_payload(client("cobrowser_get_page_info", {}))
     assert legacy["result"]["metadata"]["url"] == browser_session.tab_a_url
     assert legacy["result"]["metadata"]["title"] == "Fixture Tab Alpha"
+    missing = client("cobrowser_read", {"selector": "#zzzzzzzzzzzzzzzzzzzz"})
+    assert missing.isError
+    failure = json.loads(text_content(missing))["result"]
+    assert failure["suggestions"] == []
+    assert "cobrowser_page_structure" in tools
+    assert "cobrowser_page_structure" in failure["hint"]
+    assert "cobrowser_get_page_info" not in failure["hint"]
 
 
 def test_e2e_10_tab_ownership_through_dispatch(browser_session: BrowserSession) -> None:

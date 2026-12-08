@@ -1550,7 +1550,7 @@ class ActionExecutor {
     const suggestions = candidates.map(({ withheld, ...suggestion }) => suggestion);
     const hint = suggestions.length > 0
       ? `${suggestions.length} similar element${suggestions.length > 1 ? 's' : ''} found. Try one of the suggested selectors.`
-      : 'No similar elements found. Check the selector or use cobrowser_get_page_info to inspect the page.';
+      : 'No similar elements found. Check the selector or use cobrowser_page_structure to inspect the page.';
     return {
       success: false,
       error: `Selector '${selector}' not found`,
